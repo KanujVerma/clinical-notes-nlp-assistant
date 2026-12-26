@@ -40,20 +40,34 @@ def list_history():
         .offset(offset)
     ).scalars().all()
 
+    note_ids = [note.id for note in notes]
+    head_ids = [note.review_head_event_id for note in notes if note.review_head_event_id]
+    validated_note_ids = (
+        set(
+            g.db.execute(
+                select(Validation.note_id)
+                .where(Validation.note_id.in_(note_ids))
+                .distinct()
+            ).scalars().all()
+        )
+        if note_ids
+        else set()
+    )
+    events_by_id = (
+        {
+            ev.id: ev
+            for ev in g.db.query(ReviewEvent).filter(ReviewEvent.id.in_(head_ids)).all()
+        }
+        if head_ids
+        else {}
+    )
+
     result = []
     for note in notes:
-        val = (
-            g.db.query(Validation)
-            .filter(Validation.note_id == note.id)
-            .first()
-        )
-        corr_count = None if val else 0
+        has_val = note.id in validated_note_ids
+        corr_count = None if has_val else 0
         if note.review_head_event_id:
-            event = (
-                g.db.query(ReviewEvent)
-                .filter(ReviewEvent.id == note.review_head_event_id)
-                .first()
-            )
+            event = events_by_id.get(note.review_head_event_id)
             if event:
                 decisions = json.loads(event.item_decisions_json or "{}")
                 corr_count = _count_corrections(decisions)
@@ -63,7 +77,7 @@ def list_history():
             "filename": note.filename,
             "source": note.source,
             "created_at": note.created_at.isoformat() if note.created_at else None,
-            "status": note.status or ("legacy_unverified" if val else "needs_review"),
+            "status": note.status or ("legacy_unverified" if has_val else "needs_review"),
             "correction_count": corr_count,
         })
 
