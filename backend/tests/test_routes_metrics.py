@@ -118,6 +118,60 @@ def test_metrics_correction_rate_zero_when_no_corrections(client):
         assert rates["by_category"][cat]["corrected"] == 0
 
 
+def test_metrics_uses_bounded_queries_for_many_reviewed_notes(tmp_path):
+    from sqlalchemy import event
+
+    app = create_app({
+        "TESTING": True,
+        "DATABASE_URL": "sqlite:///" + str(tmp_path / "metrics_n.db"),
+        "EVAL_RESULTS_PATH": str(tmp_path / "nonexistent_results.json"),
+    })
+    with app.test_client() as c:
+        for i in range(20):
+            note_resp = c.post(
+                "/api/notes",
+                json={"text": f"Note {i}. BP: 120/80. HR: 72."},
+                headers={"X-Session-ID": SID},
+            )
+            note_data = note_resp.get_json()
+            note_id = note_data["note_id"]
+            ext_id = note_data["extraction_id"]
+            source = c.get(f"/api/notes/{note_id}/source", headers={"X-Session-ID": SID}).json
+            res = c.post(
+                f"/api/extractions/{ext_id}/reviews",
+                json={
+                    "note_id": note_id,
+                    "source_revision_id": note_data["revision_id"],
+                    "extraction_id": ext_id,
+                    "source_hash": source["sha256"],
+                    "expected_lock_version": 0,
+                    "event_kind": "review_completed",
+                    "item_decisions": _explicit_accepts(note_data["extracted_json"]),
+                    "category_acknowledgments": {
+                        "metadata": True, "vitals": True, "medications": True, "instructions": True,
+                    },
+                },
+                headers={"X-Session-ID": SID},
+            )
+            assert res.status_code == 201
+
+        queries = []
+
+        def count_sql(conn, cursor, statement, parameters, context, executemany):
+            queries.append(statement)
+
+        engine = app.config["ENGINE"]
+        event.listen(engine, "before_cursor_execute", count_sql)
+        try:
+            resp = c.get("/api/metrics", headers={"X-Session-ID": SID})
+        finally:
+            event.remove(engine, "before_cursor_execute", count_sql)
+
+        assert resp.status_code == 200
+        assert resp.get_json()["db_stats"]["correction_rates"]["by_category"]["vitals"]["reviewed"] >= 20
+        assert len(queries) <= 12, f"Expected bounded SQL queries, got {len(queries)}"
+
+
 def test_metrics_isolates_by_session(client):
     # SID2 creates and validates a note with corrections; SID should see no validations
     note_resp = client.post("/api/notes", json={"text": "BP: 120/80."}, headers={"X-Session-ID": SID2})

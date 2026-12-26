@@ -66,3 +66,28 @@ def test_history_detail_forbidden_for_other_session(client):
     resp = client.get(f"/api/history/{note_id}", headers={"X-Session-ID": SID2})
     assert resp.status_code == 403
     assert resp.get_json()["code"] == "FORBIDDEN"
+
+
+def test_history_list_uses_bounded_queries_for_many_notes(tmp_path):
+    from sqlalchemy import event
+
+    app = create_app({"TESTING": True, "DATABASE_URL": "sqlite:///" + str(tmp_path / "hist_n.db")})
+    with app.test_client() as c:
+        for i in range(20):
+            c.post("/api/notes", json={"text": f"Note {i}. BP: 120/80."}, headers={"X-Session-ID": SID})
+
+        queries = []
+
+        def count_sql(conn, cursor, statement, parameters, context, executemany):
+            queries.append(statement)
+
+        engine = app.config["ENGINE"]
+        event.listen(engine, "before_cursor_execute", count_sql)
+        try:
+            resp = c.get("/api/history?per_page=20", headers={"X-Session-ID": SID})
+        finally:
+            event.remove(engine, "before_cursor_execute", count_sql)
+
+        assert resp.status_code == 200
+        assert len(resp.get_json()["notes"]) == 20
+        assert len(queries) <= 6, f"Expected bounded SQL queries, got {len(queries)}"

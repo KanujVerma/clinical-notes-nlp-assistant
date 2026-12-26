@@ -104,10 +104,20 @@ def metrics():
         .all()
     )
 
+    head_ids = [n.review_head_event_id for n in notes_with_head if n.review_head_event_id is not None]
+    events_by_id = (
+        {
+            ev.id: ev
+            for ev in g.db.query(ReviewEvent).filter(ReviewEvent.id.in_(head_ids)).all()
+        }
+        if head_ids
+        else {}
+    )
+
     current_completed_events = []
     reviewed_note_ids = set()
     for n in notes_with_head:
-        ev = g.db.query(ReviewEvent).filter(ReviewEvent.id == n.review_head_event_id).first()
+        ev = events_by_id.get(n.review_head_event_id)
         if (
             ev
             and ev.event_kind == "review_completed"
@@ -161,10 +171,32 @@ def metrics():
     pairs = [(r.extracted_json, r.validated_json) for r in val_rows]
 
     # Include authoritative current ReviewEvent pairs
+    ext_public_ids = {ev.extraction_id for ev in current_completed_events if ev.extraction_id is not None}
+    ext_by_public_id = (
+        {
+            ext.public_id: ext
+            for ext in g.db.query(Extraction).filter(Extraction.public_id.in_(ext_public_ids)).all()
+        }
+        if ext_public_ids
+        else {}
+    )
+    missing_int_ids = {
+        int(ev.extraction_id)
+        for ev in current_completed_events
+        if ev.extraction_id is not None and ev.extraction_id not in ext_by_public_id and ev.extraction_id.isdigit()
+    }
+    ext_by_int_id = (
+        {
+            ext.id: ext
+            for ext in g.db.query(Extraction).filter(Extraction.id.in_(missing_int_ids)).all()
+        }
+        if missing_int_ids
+        else {}
+    )
     for ev in current_completed_events:
-        ext = g.db.query(Extraction).filter(Extraction.public_id == ev.extraction_id).first()
-        if not ext and ev.extraction_id.isdigit():
-            ext = g.db.query(Extraction).filter(Extraction.id == int(ev.extraction_id)).first()
+        ext = ext_by_public_id.get(ev.extraction_id)
+        if not ext and ev.extraction_id and ev.extraction_id.isdigit():
+            ext = ext_by_int_id.get(int(ev.extraction_id))
         if ext:
             pairs.append((ext.extracted_json, ev.reviewed_snapshot_json))
 
