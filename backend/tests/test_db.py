@@ -10,7 +10,7 @@ def test_init_db_creates_tables(tmp_path):
     assert "extractions" in tables
     assert "validations" in tables
 
-def test_note_has_session_id_column(tmp_path):
+def test_note_has_session_id_column():
     from models.note import Note
     col_names = [c.key for c in Note.__table__.columns]
     assert "session_id" in col_names
@@ -50,11 +50,12 @@ def test_migration_preserves_populated_legacy_sqlite_database(tmp_path):
     assert "alembic_version" in tables
     conn.close()
 
-    # Now run init_db to test baseline synthesis of NoteRevision
+    # Now run init_db and verify the migrated note remains intact
     engine = get_engine(f"sqlite:///{db_path}")
     init_db(engine)
-    inspector = inspect(engine)
-    assert "note_revisions" in inspector.get_table_names()
+    conn = sqlite3.connect(db_path)
+    assert conn.execute("SELECT id, raw_text FROM notes").fetchall() == [(1, "BP: 120/80")]
+    conn.close()
 
 
 def test_blank_database_migration_and_hosted_readiness(tmp_path):
@@ -93,5 +94,10 @@ def test_init_db_then_alembic_upgrade_reconciliation(tmp_path):
 
     cfg = AlembicConfig("backend/alembic.ini")
     cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
-    # Upgrade should succeed idempotently even when create_all already ran
+    # Upgrade should succeed idempotently and keep schema at migration head
     command.upgrade(cfg, "head")
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    expected_head = ScriptDirectory.from_config(cfg).get_current_head()
+    with engine.connect() as conn:
+        assert MigrationContext.configure(conn).get_current_revision() == expected_head

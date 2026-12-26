@@ -8,6 +8,12 @@ interface LocationState {
   ocrConfidence?: number | null;
 }
 
+interface NoteStateBinding {
+  raw_text?: string;
+  current_source_revision_id?: string | null;
+  lock_version?: number;
+}
+
 function ConfidenceBar({ confidence }: { confidence: number }) {
   const pct = Math.round(confidence * 100);
   const color =
@@ -35,27 +41,33 @@ export default function OcrPreview() {
   const state = (location.state ?? {}) as LocationState;
 
   const [text, setText] = useState(state.rawText ?? "");
-  const [confidence] = useState<number | null>(state.ocrConfidence ?? null);
+  const confidence = state.ocrConfidence ?? null;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [expectedRevisionId, setExpectedRevisionId] = useState<string | null>(null);
   const [expectedLockVersion, setExpectedLockVersion] = useState<number | null>(null);
 
-  // Capture revision and lock version when loading the preview
   useEffect(() => {
-    if (noteId) {
-      const nid = Number(noteId);
-      api.getNoteState(nid)
-        .then((st: any) => {
-          if (!state.rawText && st.raw_text) setText(st.raw_text);
-          setExpectedRevisionId(st.current_source_revision_id ?? null);
-          setExpectedLockVersion(st.lock_version ?? 0);
-        })
-        .catch(() => {
-          setError("Failed to load note source binding. Please reload before saving.");
-        });
-    }
-  }, [noteId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!noteId) return;
+    let cancelled = false;
+    const nid = Number(noteId);
+    api.getNoteState(nid)
+      .then((st: NoteStateBinding) => {
+        if (cancelled) return;
+        if (st.raw_text) {
+          setText((prev) => prev || st.raw_text || "");
+        }
+        setExpectedRevisionId(st.current_source_revision_id ?? null);
+        setExpectedLockVersion(st.lock_version ?? 0);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setError("Failed to load note source binding. Please reload before saving.");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [noteId]);
 
   async function handleProceed() {
     if (!noteId || !text.trim()) return;
@@ -68,8 +80,8 @@ export default function OcrPreview() {
     try {
       await api.updateNoteText(Number(noteId), text.trim(), expectedRevisionId, expectedLockVersion);
       navigate(`/review/${noteId}`);
-    } catch (e: any) {
-      setError(e.message ?? "Failed to update text.");
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to update text.");
       setSaving(false);
     }
   }
@@ -83,7 +95,6 @@ export default function OcrPreview() {
   return (
     <div className="h-full overflow-auto bg-slate-50">
       <main className="max-w-3xl mx-auto p-6 space-y-5">
-        {/* Header */}
         <div>
           <h1 className="text-xl font-semibold text-slate-800">OCR Preview</h1>
           <p className="text-slate-500 text-sm mt-0.5">
@@ -91,7 +102,6 @@ export default function OcrPreview() {
           </p>
         </div>
 
-        {/* Confidence indicator */}
         {confidence !== null && (
           <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 space-y-1.5">
             <div className="flex items-center justify-between">
@@ -103,7 +113,6 @@ export default function OcrPreview() {
           </div>
         )}
 
-        {/* Warning banner for low confidence */}
         {isLowConfidence && (
           <div className="flex gap-3 bg-amber-50 border border-amber-200 rounded-lg px-4 py-3">
             <svg className="flex-shrink-0 mt-0.5 text-amber-500" width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -117,7 +126,6 @@ export default function OcrPreview() {
           </div>
         )}
 
-        {/* Editable text area */}
         <div className="space-y-1.5">
           <label className="text-xs font-semibold uppercase tracking-widest text-slate-500">
             Extracted Text
@@ -133,7 +141,6 @@ export default function OcrPreview() {
 
         {error && <p className="text-red-500 text-sm">{error}</p>}
 
-        {/* Actions */}
         <div className="flex gap-3">
           <button
             onClick={handleProceed}

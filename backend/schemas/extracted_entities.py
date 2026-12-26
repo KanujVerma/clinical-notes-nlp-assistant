@@ -4,14 +4,6 @@ from pydantic import BaseModel, Field
 from schemas.evidence import TextEvidence, ImageEvidence
 
 
-class MetadataItem(BaseModel):
-    id: str = Field(default_factory=lambda: f"meta_{uuid.uuid4().hex[:12]}")
-    field_name: str  # patient_name | date_of_service | provider_name
-    value: str
-    evidence: Optional[TextEvidence] = None
-    is_added: bool = False
-
-
 class VitalItem(BaseModel):
     id: str = Field(default_factory=lambda: f"vit_{uuid.uuid4().hex[:12]}")
     vital_type: str  # bp_systolic | bp_diastolic | heart_rate | temperature | respiratory_rate | spo2 | weight

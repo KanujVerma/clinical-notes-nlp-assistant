@@ -4,8 +4,8 @@ import os
 import uuid
 from flask import Blueprint, jsonify, g
 from sqlalchemy import select
-from models import Note, Extraction, NoteRevision, OperationalIssue
-from validation.checker import check_extraction
+from models import Note, Extraction, NoteRevision
+from services.issue_persistence import persist_extraction_issues
 from config import Config
 from services.hosted_release import HostedFixtureError, verified_scenarios
 from utils.session import require_session
@@ -19,17 +19,14 @@ def load_precomputed_scenarios() -> dict:
         return verified_scenarios(Config.DATA_DIR)
     precomp_path = os.path.join(Config.DATA_DIR, "precomputed_scenarios.json")
     if os.path.isfile(precomp_path):
-        try:
-            with open(precomp_path, "r", encoding="utf-8") as f:
-                items = json.load(f)
-                return {item["filename"]: item for item in items if isinstance(item, dict) and "filename" in item}
-        except Exception:
-            return {}
+        with open(precomp_path, "r", encoding="utf-8") as f:
+            items = json.load(f)
+        return {item["filename"]: item for item in items if isinstance(item, dict) and "filename" in item}
     return {}
 
 
 def seed_notes(db_session, session_id: str) -> dict:
-    is_hosted = getattr(Config, "APP_MODE", "local") == "hosted_demo"
+    is_hosted = Config.APP_MODE == "hosted_demo"
     precomputed = load_precomputed_scenarios()
 
     loaded = 0
@@ -63,7 +60,21 @@ def seed_notes(db_session, session_id: str) -> dict:
                 # Recorded deterministic outputs must be pinned to the exact
                 # synthetic source bytes. Do not silently serve stale results
                 # if an author edits the packaged source or fixture JSON.
+                source_ok = True
+                if os.path.isfile(fpath):
+                    with open(fpath, "rb") as sf:
+                        source_bytes = sf.read()
+                    try:
+                        source_text = source_bytes.decode("utf-8", errors="strict")
+                    except UnicodeDecodeError:
+                        source_ok = False
+                    else:
+                        source_ok = (
+                            hashlib.sha256(source_bytes).hexdigest() == item.get("sha256")
+                            and source_text == text
+                        )
                 if (not isinstance(text, str) or not text.strip()
+                        or not source_ok
                         or item.get("sha256") != hashlib.sha256(text.encode("utf-8")).hexdigest()
                         or not isinstance(extracted, dict)
                         or any(category not in extracted for category in
@@ -125,44 +136,16 @@ def seed_notes(db_session, session_id: str) -> dict:
             note.current_source_revision_id = rev.id
             note.current_extraction_id = ext_id
 
-            # Persist operational issues (either precomputed or dynamically checked)
-            if pre_issues is not None:
-                for iss in pre_issues:
-                    db_iss = OperationalIssue(
-                        workspace_id=session_id,
-                        note_id=note.id,
-                        source_revision_id=rev.id,
-                        extraction_id=ext_id,
-                        issue_code=iss["issue_code"],
-                        category=iss["category"],
-                        severity=iss["severity"],
-                        item_id=iss.get("item_id"),
-                        field_path=iss.get("field_path"),
-                        evidence_span_json=json.dumps(iss["evidence_span"]) if iss.get("evidence_span") else None,
-                        safe_explanation=iss.get("safe_explanation", ""),
-                        check_policy_version=iss.get("check_policy_version", "1.0.0"),
-                        status="open",
-                    )
-                    db_session.add(db_iss)
-            else:
-                issues = check_extraction(rev, ext)
-                for iss in issues:
-                    db_iss = OperationalIssue(
-                        workspace_id=session_id,
-                        note_id=note.id,
-                        source_revision_id=rev.id,
-                        extraction_id=ext_id,
-                        issue_code=iss.issue_code,
-                        category=iss.category,
-                        severity=iss.severity,
-                        item_id=iss.item_id,
-                        field_path=iss.field_path,
-                        evidence_span_json=json.dumps(iss.evidence_span) if iss.evidence_span else None,
-                        safe_explanation=iss.safe_explanation,
-                        check_policy_version=iss.check_policy_version,
-                        status="open",
-                    )
-                    db_session.add(db_iss)
+            persist_extraction_issues(
+                db_session,
+                workspace_id=session_id,
+                note_id=note.id,
+                source_revision_id=rev.id,
+                extraction_id=ext_id,
+                rev=rev,
+                ext=ext,
+                pre_issues=pre_issues,
+            )
 
             loaded += 1
     db_session.commit()

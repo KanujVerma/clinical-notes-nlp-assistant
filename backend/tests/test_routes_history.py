@@ -1,15 +1,7 @@
-import sys, os, json, pytest
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from app import create_app
+import pytest
 
 SID = "test-session-abc"
 SID2 = "other-session-xyz"
-
-@pytest.fixture
-def client(tmp_path):
-    app = create_app({"TESTING": True, "DATABASE_URL": "sqlite:///" + str(tmp_path / "test.db")})
-    with app.test_client() as c:
-        yield c
 
 @pytest.fixture
 def seeded_client(client):

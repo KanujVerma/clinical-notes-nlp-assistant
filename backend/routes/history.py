@@ -10,11 +10,26 @@ from utils.session import require_session
 bp = Blueprint("history", __name__)
 
 
+def _count_corrections(decisions: dict) -> int:
+    return sum(
+        1
+        for action in decisions.values()
+        if (action.get("decision") if isinstance(action, dict) else action)
+        in ("edit", "remove", "add")
+    )
+
+
 @bp.get("/api/history")
 def list_history():
     sid = require_session()
-    page = int(request.args.get("page", 1))
-    per_page = int(request.args.get("per_page", 20))
+    try:
+        page = int(request.args.get("page", 1))
+        per_page = int(request.args.get("per_page", 20))
+    except (ValueError, TypeError):
+        return jsonify({"error": "page and per_page must be integers", "code": "INVALID_PAGINATION"}), 400
+    if page < 1 or per_page < 1:
+        return jsonify({"error": "page and per_page must be positive integers", "code": "INVALID_PAGINATION"}), 400
+    per_page = min(per_page, 100)
     offset = (page - 1) * per_page
 
     notes = g.db.execute(
@@ -41,12 +56,7 @@ def list_history():
             )
             if event:
                 decisions = json.loads(event.item_decisions_json or "{}")
-                corr_count = sum(
-                    1
-                    for action in decisions.values()
-                    if (action.get("decision") if isinstance(action, dict) else action)
-                    in ("edit", "remove", "add")
-                )
+                corr_count = _count_corrections(decisions)
 
         result.append({
             "id": note.id,
@@ -109,12 +119,7 @@ def get_history_detail(note_id: int):
             current_review = {
                 "status": event.derived_outcome,
                 "validated_json": json.loads(event.reviewed_snapshot_json or "{}"),
-                "correction_count": sum(
-                    1
-                    for action in decisions.values()
-                    if (action.get("decision") if isinstance(action, dict) else action)
-                    in ("edit", "remove", "add")
-                ),
+                "correction_count": _count_corrections(decisions),
                 "review_duration_ms": event.review_duration_ms,
                 "review_event_id": event.id,
                 "source_revision_id": event.source_revision_id,

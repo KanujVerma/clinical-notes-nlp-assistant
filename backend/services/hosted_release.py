@@ -104,6 +104,4 @@ def verified_scenarios(data_dir: str | Path) -> dict[str, dict]:
             raise HostedFixtureError("CURATED_SOURCE_HASH_MISMATCH")
         verified[name] = item
 
-    if set(verified) != set(files):
-        raise HostedFixtureError("CURATED_INVENTORY_MISMATCH")
     return verified

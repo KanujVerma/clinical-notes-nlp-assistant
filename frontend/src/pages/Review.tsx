@@ -1,6 +1,6 @@
 // frontend/src/pages/Review.tsx
 import { useState, useEffect, useRef, useCallback } from "react";
-import { useLocation, useParams, useNavigate, useBlocker } from "react-router-dom";
+import { Link, useLocation, useParams, useNavigate, useBlocker } from "react-router-dom";
 import { api } from "../api/client";
 import { ExtractionResult, NoteDetail } from "../types";
 import NoteViewer from "../components/NoteViewer";
@@ -12,14 +12,6 @@ import { useQueue } from "../context/QueueContext";
 
 type FieldState = { value: string; originalValue: string; status: FieldStatus };
 type FieldMap = Record<string, FieldState>;
-
-function getCategoryFromKey(key: string): FieldCategory {
-  const prefix = key.split(".")[0];
-  if (prefix === "vitals") return "vitals";
-  if (prefix === "med") return "med";
-  if (prefix === "instr") return "instr";
-  return "meta";
-}
 
 const CATEGORY_DISPLAY: Record<FieldCategory, string> = {
   vitals: "Vitals", med: "Medications", instr: "Instructions", meta: "Metadata",
@@ -71,9 +63,8 @@ function AddFieldRow({
   const [medFreq, setMedFreq] = useState("");
   const customCount = useRef(0);
 
-  const categoryKeyPrefix = category === "instr" ? "instr" : category === "meta" ? "meta" : category;
   const availableStdFields = STD_FIELDS[category].filter(
-    (f) => !existingKeys.includes(`${categoryKeyPrefix}.${f}`)
+    (f) => !existingKeys.includes(`${category}.${f}`)
   );
 
   function handleAdd() {
@@ -87,10 +78,16 @@ function AddFieldRow({
       setMedName(""); setMedDose(""); setMedRoute(""); setMedFreq("");
     } else {
       if (!value.trim()) return;
-      const fieldName = selected === "custom" || !selected
-        ? `custom_${++customCount.current}`
-        : selected;
-      onAdd(`${categoryKeyPrefix}.${fieldName}`, value.trim());
+      let fieldName: string;
+      if (selected === "custom" || !selected) {
+        while (existingKeys.includes(`${category}.custom_${customCount.current + 1}`)) {
+          customCount.current += 1;
+        }
+        fieldName = `custom_${++customCount.current}`;
+      } else {
+        fieldName = selected;
+      }
+      onAdd(`${category}.${fieldName}`, value.trim());
       setValue(""); setSelected("");
     }
     setOpen(false);
@@ -231,7 +228,7 @@ export default function Review() {
   const startTime = useRef(Date.now());
   const { bumpQueue } = useQueue();
 
-  const [isHosted, setIsHosted] = useState(false);
+  const [isHosted, setIsHosted] = useState(true);
   const [rawText, setRawText] = useState("");
   const [extracted, setExtracted] = useState<ExtractionResult | null>(null);
   const [noteIdState, setNoteIdState] = useState<number | null>(null);
@@ -263,7 +260,6 @@ export default function Review() {
   const [pages, setPages] = useState<PageMetadata[]>([]);
   const [leftPaneMode, setLeftPaneMode] = useState<"document" | "transcript">("document");
 
-  const deactivateTimeout = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const hasLoadedReviewRef = useRef<boolean>(false);
   const pendingSubmissionRef = useRef<{
@@ -275,8 +271,11 @@ export default function Review() {
 
   useEffect(() => {
     api.getCapabilities()
-      .then((caps) => setIsHosted(caps.mode === "hosted_demo"))
-      .catch(() => setError("Cannot verify server capabilities."));
+      .then((caps) => setIsHosted(Boolean(caps.hosted_sandbox || caps.mode === "hosted_demo")))
+      .catch(() => {
+        setIsHosted(true);
+        setError("Cannot verify server capabilities.");
+      });
   }, []);
 
   // Metrics URLs refer to a particular source/extraction/review snapshot.
@@ -318,11 +317,6 @@ export default function Review() {
     return () => clearInterval(id);
   }, []);
 
-  // Cleanup deactivate timeout on unmount
-  useEffect(() => () => {
-    if (deactivateTimeout.current) clearTimeout(deactivateTimeout.current);
-  }, []);
-
   // Reset per-note UI state when navigating to a different note
   useEffect(() => {
     setSaved(false);
@@ -347,6 +341,7 @@ export default function Review() {
 
   // Load data from nav state or API
   useEffect(() => {
+    let cancelled = false;
     const state = location.state as {
       note_id?: number; extracted_json?: ExtractionResult; raw_text?: string; source?: string;
     } | null;
@@ -359,6 +354,7 @@ export default function Review() {
         const nid = Number(noteId);
         Promise.all([api.getNoteState(nid), api.getNoteSource(nid)])
           .then(([st, src]) => {
+            if (cancelled) return;
             if (st.raw_text) setRawText(st.raw_text);
             if (st.extracted_json) setExtracted(st.extracted_json);
             setCurrentRevisionId(st.current_source_revision_id ?? null);
@@ -369,11 +365,14 @@ export default function Review() {
             setCurrentSourceHash(src.sha256 ?? null);
             if (src.pages) setPages(src.pages);
           })
-          .catch(() => setError("Cannot verify current source/extraction binding."));
+          .catch(() => {
+            if (!cancelled) setError("Cannot verify current source/extraction binding.");
+          });
       }
     } else if (noteId) {
       const nid = Number(noteId);
       api.getNoteState(nid).then((st) => {
+        if (cancelled) return;
         setCurrentRevisionId(st.current_source_revision_id ?? null);
         setCurrentExtractionId(st.current_extraction_id ?? null);
         if (st.lock_version !== undefined) setLockVersion(st.lock_version);
@@ -381,12 +380,14 @@ export default function Review() {
       }).catch(() => {});
 
       api.getNoteSource(nid).then((src) => {
+        if (cancelled) return;
         if (src.revision_number) setCurrentRevisionNumber(src.revision_number);
         if (src.sha256) setCurrentSourceHash(src.sha256);
         if (src.pages) setPages(src.pages);
       }).catch(() => {});
 
       api.getNoteDetail(nid).then((d: NoteDetail) => {
+        if (cancelled) return;
         setRawText(d.raw_text);
         setExtracted(d.extracted_json);
         setNoteIdState(d.id);
@@ -415,37 +416,22 @@ export default function Review() {
           const val = valSnapshot;
           const overrides: Record<string, { value: string; status: FieldStatus }> = {};
 
-          // Build a flat map of validated fields
-          const valFlat: Record<string, string> = {};
-          Object.entries(val.vitals ?? {}).forEach(([k, v]) => { if (v) valFlat[`vitals.${k}`] = (v as any).value ?? v; });
-          (val.medications ?? []).forEach((med: any, i: number) => {
-            const medId = med.id || med.source_occurrence_id || `med_${i}`;
-            valFlat[`med.${medId}.name`] = med.name;
-            if (med.dose) valFlat[`med.${medId}.dose`] = med.dose;
-            if (med.route) valFlat[`med.${medId}.route`] = med.route;
-            if (med.frequency) valFlat[`med.${medId}.frequency`] = med.frequency;
-            if (med.duration) valFlat[`med.${medId}.duration`] = med.duration;
-            if (med.qualifier) valFlat[`med.${medId}.qualifier`] = med.qualifier;
-            if (med.action) valFlat[`med.${medId}.action`] = med.action;
-          });
-          Object.entries(val.instructions ?? {}).forEach(([k, v]) => { if (v) valFlat[`instr.${k}`] = (v as any).value ?? v; });
-          Object.entries(val.metadata ?? {}).forEach(([k, v]) => { if (v) valFlat[`meta.${k}`] = (v as any).value ?? v; });
-
-          // Build flat map of extracted fields
-          const extFlat: Record<string, string> = {};
-          Object.entries(ext.vitals ?? {}).forEach(([k, v]) => { if (v) extFlat[`vitals.${k}`] = (v as any).value ?? v; });
-          (ext.medications ?? []).forEach((med: any, i: number) => {
-            const medId = med.id || med.source_occurrence_id || `med_${i}`;
-            extFlat[`med.${medId}.name`] = med.name;
-            if (med.dose) extFlat[`med.${medId}.dose`] = med.dose;
-            if (med.route) extFlat[`med.${medId}.route`] = med.route;
-            if (med.frequency) extFlat[`med.${medId}.frequency`] = med.frequency;
-            if (med.duration) extFlat[`med.${medId}.duration`] = med.duration;
-            if (med.qualifier) extFlat[`med.${medId}.qualifier`] = med.qualifier;
-            if (med.action) extFlat[`med.${medId}.action`] = med.action;
-          });
-          Object.entries(ext.instructions ?? {}).forEach(([k, v]) => { if (v) extFlat[`instr.${k}`] = (v as any).value ?? v; });
-          Object.entries(ext.metadata ?? {}).forEach(([k, v]) => { if (v) extFlat[`meta.${k}`] = (v as any).value ?? v; });
+          const flattenSnapshot = (snapshot: ExtractionResult): Record<string, string> => {
+            const flat: Record<string, string> = {};
+            Object.entries(snapshot.vitals ?? {}).forEach(([k, v]) => { if (v) flat[`vitals.${k}`] = (v as any).value ?? v; });
+            (snapshot.medications ?? []).forEach((med: any, i: number) => {
+              const medId = med.id || med.source_occurrence_id || `med_${i}`;
+              flat[`med.${medId}.name`] = med.name;
+              for (const attr of ["dose", "route", "frequency", "duration", "qualifier", "action"] as const) {
+                if (med[attr]) flat[`med.${medId}.${attr}`] = med[attr];
+              }
+            });
+            Object.entries(snapshot.instructions ?? {}).forEach(([k, v]) => { if (v) flat[`instr.${k}`] = (v as any).value ?? v; });
+            Object.entries(snapshot.metadata ?? {}).forEach(([k, v]) => { if (v) flat[`meta.${k}`] = (v as any).value ?? v; });
+            return flat;
+          };
+          const valFlat = flattenSnapshot(val);
+          const extFlat = flattenSnapshot(ext);
 
           // Diff extracted vs validated
           Object.keys(extFlat).forEach((key) => {
@@ -469,24 +455,16 @@ export default function Review() {
               overrides[key] = { value: valFlat[key], status: "corrected" };
             }
           });
-          // In validated but not in extracted → reviewer-added (corrected)
           Object.keys(valFlat).forEach((key) => {
             if (!(key in extFlat)) {
               overrides[key] = { value: valFlat[key], status: "corrected" };
             }
           });
 
-          // We'll apply overrides after extracted is set via the normal useEffect,
-          // but we need to set the map directly here since we have all the data.
           const m = flattenExtracted(ext, overrides);
-          // For corrected fields, preserve originalValue from extFlat
           Object.keys(m).forEach((key) => {
             if (m[key].status === "corrected" && extFlat[key]) {
               m[key].originalValue = extFlat[key];
-            }
-            // Reviewer-added fields: originalValue = "" (no original)
-            if (m[key].status === "corrected" && !extFlat[key]) {
-              m[key].originalValue = "";
             }
           });
           // Historical review additions are not present in the original
@@ -504,6 +482,7 @@ export default function Review() {
         }
       });
     }
+    return () => { cancelled = true; };
   }, [noteId, location.state]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Flatten extracted JSON into FieldMap (only for fresh loads without prior validation or draft)
@@ -537,15 +516,8 @@ export default function Review() {
     }
   }, [activeKey]);
 
-  // Activate a field (from span click or card hover)
   const handleActivate = useCallback((key: string) => {
-    if (deactivateTimeout.current) clearTimeout(deactivateTimeout.current);
     setActiveKey(key);
-  }, []);
-
-  // Deactivate handler (preserves active key for keyboard navigation and popover interaction)
-  const handleDeactivate = useCallback(() => {
-    // no-op: preserve activeKey until another card is activated or Escape is pressed
   }, []);
 
   const handleFieldChange = useCallback((key: string, value: string, status: FieldStatus) => {
@@ -586,7 +558,16 @@ export default function Review() {
     setFields((prev) => ({ ...prev, [key]: { value, originalValue: "", status: "corrected" } }));
   }
 
-  const handleSave = useCallback(async (_overallStatus: "accepted" | "corrected", fieldsOverride?: FieldMap) => {
+  const handleExportZip = useCallback(async () => {
+    if (!reviewEventId) return;
+    try {
+      await api.downloadExport(reviewEventId);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : "Failed to download export");
+    }
+  }, [reviewEventId]);
+
+  const handleSave = useCallback(async (fieldsOverride?: FieldMap) => {
     if (!noteIdState || !extracted) return;
     setSaving(true); setError(null);
     try {
@@ -843,7 +824,7 @@ export default function Review() {
       }
       if ((e.ctrlKey || e.metaKey) && e.key === "s") {
         e.preventDefault();
-        handleSave(hasCorrected ? "corrected" : "accepted");
+        handleSave();
       }
     }
     window.addEventListener("keydown", handleKey);
@@ -962,13 +943,7 @@ export default function Review() {
           </button>
           {reviewEventId && (
             <button
-              onClick={async () => {
-                try {
-                  await api.downloadExport(reviewEventId);
-                } catch (err: any) {
-                  setError(err.message || "Failed to download export");
-                }
-              }}
+              onClick={handleExportZip}
               title="Download verified review bundle ZIP"
               className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-emerald-800 hover:bg-emerald-700 text-emerald-100 text-xs font-semibold transition-colors"
             >
@@ -1124,7 +1099,6 @@ export default function Review() {
                               <div
                                 ref={(el) => { cardRefs.current[nameEntry[0]] = el; }}
                                 onMouseEnter={() => handleActivate(nameEntry[0])}
-                                onMouseLeave={handleDeactivate}
                                 className={otherFields.length > 0 ? "border-b border-green-100" : ""}
                               >
                                 <FieldEditor
@@ -1152,7 +1126,6 @@ export default function Review() {
                                     key={k}
                                     ref={(el) => { cardRefs.current[k] = el; }}
                                     onMouseEnter={() => handleActivate(k)}
-                                    onMouseLeave={handleDeactivate}
                                   >
                                     <FieldEditor
                                   allowEdit={!isHosted}
@@ -1209,7 +1182,6 @@ export default function Review() {
                         key={k}
                         ref={(el) => { cardRefs.current[k] = el; }}
                         onMouseEnter={() => handleActivate(k)}
-                        onMouseLeave={handleDeactivate}
                       >
                         <FieldEditor
                                   allowEdit={!isHosted}
@@ -1218,7 +1190,7 @@ export default function Review() {
                           value={f.value}
                           originalValue={f.originalValue}
                           status={f.status}
-                          category={getCategoryFromKey(k)}
+                          category={cat}
                           isActive={activeKey === k}
                           onActivate={() => handleActivate(k)}
                           onChange={(v, s) => handleFieldChange(k, v, s)}
@@ -1279,33 +1251,21 @@ export default function Review() {
                   {reviewEventId && (
                     <button
                       type="button"
-                      onClick={async () => {
-                        try {
-                          await api.downloadExport(reviewEventId);
-                        } catch (e: any) {
-                          setError(e.message || "Failed to download export");
-                        }
-                      }}
+                      onClick={handleExportZip}
                       className="px-3 py-1 bg-emerald-600 text-white rounded text-xs font-semibold hover:bg-emerald-500 shadow-sm transition-colors"
                     >
                       Export ZIP
                     </button>
                   )}
-                  <a href="/history" className="text-xs text-blue-600 hover:underline">History</a>
-                  <a href="/metrics" className="text-xs text-blue-600 hover:underline">Metrics</a>
+                  <Link to="/history" className="text-xs text-blue-600 hover:underline">History</Link>
+                  <Link to="/metrics" className="text-xs text-blue-600 hover:underline">Metrics</Link>
                 </div>
               ) : (
                 <>
                   {reviewEventId && (
                     <button
                       type="button"
-                      onClick={async () => {
-                        try {
-                          await api.downloadExport(reviewEventId);
-                        } catch (e: any) {
-                          setError(e.message || "Failed to download export");
-                        }
-                      }}
+                      onClick={handleExportZip}
                       className="px-3 py-1.5 bg-emerald-600 text-white rounded-md text-xs font-bold hover:bg-emerald-500 shadow-sm transition-colors"
                     >
                       Export ZIP
@@ -1318,7 +1278,7 @@ export default function Review() {
                         next[k] = f.status === "pending" ? { ...f, status: "accepted" } : f;
                       });
                       setFields(next);
-                      handleSave("accepted", next);
+                      handleSave(next);
                     }}
                     disabled={saving || saved}
                     className="px-4 py-1.5 border border-green-200 text-green-700 bg-green-50 rounded-md text-sm font-medium hover:bg-green-100 disabled:opacity-50"
@@ -1326,7 +1286,7 @@ export default function Review() {
                     Accept all
                   </button>
                   <button
-                    onClick={() => handleSave("corrected")}
+                    onClick={() => handleSave()}
                     disabled={saving || !hasCorrected || saved}
                     className="px-4 py-1.5 bg-blue-600 text-white rounded-md text-sm font-semibold hover:bg-blue-700 disabled:opacity-50"
                   >

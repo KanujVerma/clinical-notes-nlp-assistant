@@ -102,25 +102,42 @@ def _ensure_browser_servers(python: str) -> list[subprocess.Popen]:
         "ENABLE_LOCAL_AI": "false",
         "ENABLE_EXTERNAL_EXPLAINER": "false",
     })
-    backend_log = open(logs / "verify-backend.log", "w", encoding="utf-8")
-    frontend_log = open(logs / "verify-frontend.log", "w", encoding="utf-8")
-    backend = subprocess.Popen(
-        [python, "backend/app.py"], cwd=ROOT, env=env,
-        stdout=backend_log, stderr=subprocess.STDOUT,
-    )
-    frontend = subprocess.Popen(
-        ["npm", "run", "dev", "--", "--host", "127.0.0.1"],
-        cwd=ROOT / "frontend", env=env,
-        stdout=frontend_log, stderr=subprocess.STDOUT,
-    )
+    backend = None
+    frontend = None
+    with open(logs / "verify-backend.log", "w", encoding="utf-8") as backend_log, \
+         open(logs / "verify-frontend.log", "w", encoding="utf-8") as frontend_log:
+        try:
+            backend = subprocess.Popen(
+                [python, "backend/app.py"], cwd=ROOT, env=env,
+                stdout=backend_log, stderr=subprocess.STDOUT,
+            )
+            frontend = subprocess.Popen(
+                ["npm", "run", "dev", "--", "--host", "127.0.0.1"],
+                cwd=ROOT / "frontend", env=env,
+                stdout=frontend_log, stderr=subprocess.STDOUT,
+            )
+        except Exception:
+            for proc in (backend, frontend):
+                if proc is not None and proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            raise
     for _ in range(60):
         if _port_open(5000) and _port_open(5173):
             return [backend, frontend]
         if backend.poll() is not None or frontend.poll() is not None:
             break
         time.sleep(2)
-    backend.terminate()
-    frontend.terminate()
+    for proc in (backend, frontend):
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                proc.kill()
     raise SystemExit("Flask or Vite did not become ready for browser checks")
 
 
@@ -158,14 +175,21 @@ def main() -> int:
     started_servers: list[subprocess.Popen] = []
     if args.with_browser:
         started_servers = _ensure_browser_servers(python)
-        checks.append(_run(
-            "playwright",
-            ["npx", "playwright", "test", "--workers=1", "--reporter=line"],
-            env={"CI": "true"},
-            cwd=ROOT / "frontend",
-        ))
-        for proc in started_servers:
-            proc.terminate()
+        try:
+            checks.append(_run(
+                "playwright",
+                ["npx", "playwright", "test", "--workers=1", "--reporter=line"],
+                env={"CI": "true"},
+                cwd=ROOT / "frontend",
+            ))
+        finally:
+            for proc in started_servers:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
     failed = [item["name"] for item in checks if item["exit_code"] != 0]
     summary = {
         "head": head,

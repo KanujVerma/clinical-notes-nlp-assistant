@@ -1,5 +1,3 @@
-import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from extractors.vitals import extract_vitals
 
 SIMPLE = "BP: 140/90. HR 78. Temp 98.6F. RR: 16. SpO2 98%. Wt 185 lbs."

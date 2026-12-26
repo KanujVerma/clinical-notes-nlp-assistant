@@ -4,7 +4,7 @@
 Generate 50 synthetic clinical notes for dev/demo use.
 All data is entirely synthetic — no real patient information.
 """
-import os, random
+import random
 from pathlib import Path
 
 random.seed(42)
@@ -34,9 +34,9 @@ HEADER_STYLES = {
     "return_precautions": ["RETURN PRECAUTIONS:", "Return Precautions:", "PRECAUTIONS:"],
 }
 FOLLOW_UPS = [
-    "Follow up with PCP in {days} weeks.",
+    "Follow up with PCP in {weeks} weeks.",
     "Return to clinic in {days} days.",
-    "See Dr. {provider_last} in {days} weeks for re-evaluation.",
+    "See Dr. {provider_last} in {weeks} weeks for re-evaluation.",
 ]
 RETURN_PREC = [
     "Return to ED if fever > 101.5F, chest pain, or shortness of breath.",
@@ -91,7 +91,7 @@ def random_negation():
     return ""
 
 
-def make_note(i: int) -> str:
+def make_note() -> str:
     note_type = random.choice(NOTE_TYPES)
     name = random.choice(NAMES)
     provider = random.choice(PROVIDERS)
@@ -109,9 +109,9 @@ def make_note(i: int) -> str:
     if note_type == "discharge":
         body = (
             f"{dis_hdr}\n"
-            f"{random.choice(DISCHARGE_INSTRS).format(days=days // 7)}\n\n"
+            f"{random.choice(DISCHARGE_INSTRS).format(days=days)}\n\n"
             f"{fu_hdr}\n"
-            f"{random.choice(FOLLOW_UPS).format(days=days // 7, provider_last=provider_last)}\n\n"
+            f"{random.choice(FOLLOW_UPS).format(weeks=days // 7, days=days, provider_last=provider_last)}\n\n"
             f"{rp_hdr}\n"
             f"{random.choice(RETURN_PREC)}\n"
         )
@@ -119,14 +119,14 @@ def make_note(i: int) -> str:
         body = (
             f"Patient presents for follow-up. Doing well overall.\n\n"
             f"{fu_hdr}\n"
-            f"{random.choice(FOLLOW_UPS).format(days=days // 7, provider_last=provider_last)}\n\n"
+            f"{random.choice(FOLLOW_UPS).format(weeks=days // 7, days=days, provider_last=provider_last)}\n\n"
             f"{rp_hdr}\n"
             f"{random.choice(RETURN_PREC)}\n"
         )
     else:
         body = (
             f"Brief progress note. Patient stable.\n\n"
-            f"Plan: Continue current management. {random.choice(FOLLOW_UPS).format(days=days // 7, provider_last=provider_last)}\n"
+            f"Plan: Continue current management. {random.choice(FOLLOW_UPS).format(weeks=days // 7, days=days, provider_last=provider_last)}\n"
         )
 
     return header + vitals_section + meds_section + "\n" + body
@@ -134,7 +134,7 @@ def make_note(i: int) -> str:
 
 if __name__ == "__main__":
     for i in range(1, 51):
-        note = make_note(i)
+        note = make_note()
         path = OUT_DIR / f"dev_{i:03d}.txt"
         path.write_text(note, encoding="utf-8")
     print(f"Generated 50 notes in {OUT_DIR}")

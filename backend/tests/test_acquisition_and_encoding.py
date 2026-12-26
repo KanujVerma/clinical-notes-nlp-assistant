@@ -1,22 +1,7 @@
 import io
 import fitz
-import pytest
 from PIL import Image
-from app import create_app
 from utils.acquisition import acquire_document
-
-
-@pytest.fixture
-def app(tmp_path):
-    return create_app({
-        "TESTING": True,
-        "DATABASE_URL": f"sqlite:///{tmp_path / 'acq_test.db'}",
-    })
-
-
-@pytest.fixture
-def client(app):
-    return app.test_client()
 
 
 def test_upload_rejects_invalid_utf8(client):

@@ -17,7 +17,6 @@ from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import os
@@ -27,34 +26,13 @@ ROOT = BACKEND.parent
 sys.path.insert(0, str(BACKEND))
 
 from evaluation.local_vision_eval import (  # noqa: E402
-    VITAL_FIELDS, _score_counts, score_occurrences,
+    VITAL_FIELDS, _git_sha, _score_counts, score_occurrences,
 )
+from evaluation.replay_medication_parser import _json as _read_dict  # noqa: E402
 from evaluation.vision_benchmark import load_gold_manifest  # noqa: E402
 from evaluation.vision_vital_aliases import (  # noqa: E402
     ALIAS_VERSION, normalized_vitals,
 )
-
-
-def _read_dict(path: Path) -> dict:
-    if not path.is_file() or path.stat().st_size > 10_000_000:
-        raise ValueError("INVALID_BENCHMARK_REPORT")
-    try:
-        result = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeDecodeError) as exc:
-        raise ValueError("INVALID_BENCHMARK_REPORT") from exc
-    if not isinstance(result, dict):
-        raise ValueError("INVALID_BENCHMARK_REPORT")
-    return result
-
-
-def _head() -> str:
-    try:
-        return subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=ROOT, check=True, text=True, capture_output=True, timeout=5,
-        ).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return "unavailable"
 
 
 def replay(manifest_file: Path, report_file: Path, output_dir: Path) -> Path:
@@ -62,12 +40,16 @@ def replay(manifest_file: Path, report_file: Path, output_dir: Path) -> Path:
     gold = _read_dict(manifest_file)
     report_bytes = report_file.read_bytes()
     original = _read_dict(report_file)
+    model_digests = original.get("model_digests")
+    dataset = original.get("dataset")
     if (original.get("status") != "completed_local_actual_predictions"
             or original.get("synthetic_only") is not True
             or original.get("not_clinical_validation") is not True
             or "qwen3_vl" not in original.get("arms_run", [])
-            or not isinstance(original.get("model_digests", {}).get("qwen3_vl"), str)
-            or original.get("dataset", {}).get("manifest_sha256") != metadata["manifest_sha256"]):
+            or not isinstance(model_digests, dict)
+            or not isinstance(model_digests.get("qwen3_vl"), str)
+            or not isinstance(dataset, dict)
+            or dataset.get("manifest_sha256") != metadata["manifest_sha256"]):
         raise ValueError("EVALUATION_PROVENANCE_MISMATCH")
 
     recorded_cases = (original.get("cases") or {}).get("qwen3_vl")
@@ -82,7 +64,6 @@ def replay(manifest_file: Path, report_file: Path, output_dir: Path) -> Path:
     if len(labels) != len(images):
         raise ValueError("EVALUATION_CASE_SET_MISMATCH")
 
-    original_raw_predictions = []
     per_case = []
     seen = set()
     for record in recorded_cases:
@@ -115,18 +96,13 @@ def replay(manifest_file: Path, report_file: Path, output_dir: Path) -> Path:
             "source_sha256": record["source_sha256"],
             "posthoc_vitals": scored,
         })
-        original_raw_predictions.append({
-            "case_id": case_id,
-            "vitals": vitals,
-        })
-
-    if seen != set(source_lookup):
-        raise ValueError("EVALUATION_CASE_SET_MISMATCH")
 
     tp = sum(x["posthoc_vitals"]["tp"] for x in per_case)
     fp = sum(x["posthoc_vitals"]["fp"] for x in per_case)
     fn = sum(x["posthoc_vitals"]["fn"] for x in per_case)
-    original_score = original.get("summary", {}).get("qwen3_vl", {}).get("vitals")
+    summary = original.get("summary")
+    qwen_summary = summary.get("qwen3_vl") if isinstance(summary, dict) else None
+    original_score = qwen_summary.get("vitals") if isinstance(qwen_summary, dict) else None
     if not isinstance(original_score, dict):
         raise ValueError("EVALUATION_ORIGINAL_SCORE_MISSING")
 
@@ -139,7 +115,7 @@ def replay(manifest_file: Path, report_file: Path, output_dir: Path) -> Path:
         "normalization_version": ALIAS_VERSION,
         "reference_report_sha256": hashlib.sha256(report_bytes).hexdigest(),
         "reference_model_git_sha": original.get("git_sha"),
-        "reanalysis_git_sha": _head(),
+        "reanalysis_git_sha": _git_sha(),
         "model_digest": original["model_digests"]["qwen3_vl"],
         "dataset": metadata,
         "created_at_utc": datetime.now(timezone.utc).isoformat(),

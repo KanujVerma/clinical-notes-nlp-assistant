@@ -1,6 +1,4 @@
-import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from evaluation.compare import compare_vitals, compare_medications, compare_instructions
+from evaluation.compare import compare_vitals, compare_medications
 from evaluation.metrics import compute_metrics
 
 # ------- compare_vitals -------
@@ -24,10 +22,9 @@ def test_compare_vitals_correct_match():
 
 def test_compare_vitals_unit_stripping():
     pred = {"weight": {"value": "185 lbs"}}
-    label = {"weight": "185 lbs"}
+    label = {"weight": "185"}
     tp, fp, fn = compare_vitals(pred, label)
-    assert tp == 1
-    assert fn == 0
+    assert (tp, fp, fn) == (1, 0, 0)
 
 def test_compare_vitals_no_predictions():
     tp, fp, fn = compare_vitals({}, {"blood_pressure": "120/80"})
@@ -54,6 +51,18 @@ def test_compare_medications_empty_pred():
     tp, fp, fn = compare_medications([], LABEL_MEDS)
     assert tp == 0
     assert fn == 3
+
+
+def test_compare_medications_matches_more_constrained_duplicate_first():
+    preds = [
+        {"name": "lisinopril", "dose": "10 mg", "route": "PO", "frequency": "daily"},
+        {"name": "lisinopril", "dose": "10 mg", "route": "IV", "frequency": "BID"},
+    ]
+    labels = [
+        {"name": "lisinopril", "dose": "10 mg", "route": None, "frequency": None},
+        {"name": "lisinopril", "dose": "10 mg", "route": "PO", "frequency": "daily"},
+    ]
+    assert compare_medications(preds, labels) == (2, 0, 0)
 
 # ------- compute_metrics -------
 def test_compute_metrics_perfect():

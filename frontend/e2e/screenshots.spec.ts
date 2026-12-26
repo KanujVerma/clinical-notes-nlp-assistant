@@ -3,9 +3,10 @@
  * Run with: npx playwright test e2e/screenshots.spec.ts
  * Both servers must be running.
  */
-import { test, Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
 import { fileURLToPath } from "url";
 import path from "path";
+import { waitForReviewPage } from "./helpers";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,36 +37,27 @@ May use ondansetron 4 mg q8h PRN nausea.
 RTC with PCP in 2-3 days if not improving.
 Go to the ER for fainting, chest pain, worsening weakness, inability to keep fluids down.`;
 
-async function waitForReview(page: Page) {
-  await page.waitForURL(/\/review\/\d+/, { timeout: 15_000 });
-  await page.getByText("Reviewer", { exact: true }).waitFor({ timeout: 10_000 });
-  // Let field cards render
-  await page.waitForTimeout(800);
-}
-
 test.describe("README screenshots", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
 
   test("upload page", async ({ page }) => {
     await page.goto(BASE);
-    await page.waitForTimeout(600);
+    await expect(page.getByPlaceholder("Paste clinical note text here...")).toBeVisible();
     await page.screenshot({ path: `${OUT}/upload.png`, fullPage: false });
   });
 
   test("queue page", async ({ page }) => {
     await page.goto(`${BASE}/queue`);
-    await page.waitForTimeout(800);
+    await expect(page.getByRole("heading", { name: "Review Queue" })).toBeVisible();
     await page.screenshot({ path: `${OUT}/queue.png`, fullPage: false });
   });
 
   test("review page", async ({ page }) => {
-    // Submit the sample note so we get a realistic extraction
     await page.goto(BASE);
     await page.getByPlaceholder("Paste clinical note text here...").fill(SAMPLE_NOTE);
     await page.getByRole("button", { name: /Extract & Review/i }).click();
-    await waitForReview(page);
+    await waitForReviewPage(page);
 
-    // Activate the first field so the card highlights visually
     await page.keyboard.press("Tab");
     await page.waitForTimeout(200);
 
@@ -74,13 +66,13 @@ test.describe("README screenshots", () => {
 
   test("history page", async ({ page }) => {
     await page.goto(`${BASE}/history`);
-    await page.waitForTimeout(800);
+    await expect(page.getByRole("heading", { name: "History" })).toBeVisible();
     await page.screenshot({ path: `${OUT}/history.png`, fullPage: false });
   });
 
   test("metrics page", async ({ page }) => {
     await page.goto(`${BASE}/metrics`);
-    await page.waitForTimeout(1000);
+    await expect(page.locator("main")).toBeVisible();
     await page.screenshot({ path: `${OUT}/metrics.png`, fullPage: false });
   });
 
@@ -102,7 +94,7 @@ Medications:
 Follow up with clinic in 1 week.
 `);
     await page.getByRole("button", { name: /Extract & Review/i }).click();
-    await waitForReview(page);
+    await waitForReviewPage(page);
     await page.getByRole("button", { name: /^Issues/ }).click();
     await page.getByText("A02_DUPLICATE_MEDICATION_CONFLICT").waitFor({ timeout: 10_000 });
     await page.screenshot({ path: `${OUT}/review-issue.png`, fullPage: false });

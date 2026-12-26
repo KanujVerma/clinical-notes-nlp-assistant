@@ -86,21 +86,13 @@ def test_generated_printed_fixtures_have_authentic_image_hashes(tmp_path):
 
 
 def test_critical_token_matching_excludes_decimal_suffixes():
-    import re
+    from evaluation.local_vision_eval import exact_critical_tokens
 
-    def check_token(token: str, actual: str) -> bool:
-        lead_bound = r"(?<![0-9.])" if (token and (token[0].isdigit() or token[0] == ".")) else r"(?<!\w)"
-        trail_bound = r"(?![0-9.])" if (token and (token[-1].isdigit() or token[-1] == ".")) else r"(?!\w)"
-        return re.search(
-            lead_bound + re.escape(token).replace(r"\ ", r"\s+") + trail_bound,
-            actual,
-        ) is not None
+    def recognized(token: str, actual: str) -> bool:
+        return exact_critical_tokens(actual, actual, [token])[0]["recognized"]
 
-    # '25 mg' must NOT match '0.25 mg'
-    assert check_token("25 mg", "Warfarin 25 mg PO daily") is True
-    assert check_token("25 mg", "Warfarin 0.25 mg PO daily") is False
-    assert check_token("25 mg", "Warfarin .25 mg PO daily") is False
-
-    # '0.5 mg' must NOT match '10.5 mg'
-    assert check_token("0.5 mg", "Warfarin 0.5 mg PO daily") is True
-    assert check_token("0.5 mg", "Warfarin 10.5 mg PO daily") is False
+    assert recognized("25 mg", "Warfarin 25 mg PO daily") is True
+    assert exact_critical_tokens("25 mg", "Warfarin 0.25 mg PO daily", ["25 mg"])[0]["recognized"] is False
+    assert exact_critical_tokens("25 mg", "Warfarin .25 mg PO daily", ["25 mg"])[0]["recognized"] is False
+    assert recognized("0.5 mg", "Warfarin 0.5 mg PO daily") is True
+    assert exact_critical_tokens("0.5 mg", "Warfarin 10.5 mg PO daily", ["0.5 mg"])[0]["recognized"] is False

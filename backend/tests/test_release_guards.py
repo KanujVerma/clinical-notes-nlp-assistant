@@ -3,24 +3,11 @@
 These are deliberately stronger than the legacy smoke suite. Any failure is a
 release blocker until the corresponding authoritative service is corrected.
 """
-import pytest
-from app import create_app
-from models import Note, Extraction, OperationalIssue
+import json
+from conftest import explicit_accepts
+from models import Extraction, OperationalIssue
 from utils.db import get_session
 from config import Config
-
-
-@pytest.fixture
-def app(tmp_path):
-    return create_app({
-        "TESTING": True,
-        "DATABASE_URL": f"sqlite:///{tmp_path / 'release_guards.db'}",
-    })
-
-
-@pytest.fixture
-def client(app):
-    return app.test_client()
 
 
 def _new_note(client, sid="f12d43be-11ba-4c46-aa13-f5869b129989"):
@@ -32,14 +19,7 @@ def _new_note(client, sid="f12d43be-11ba-4c46-aa13-f5869b129989"):
 
 def _review_payload(note, source_hash):
     extraction = note.get("extracted_json") or {}
-    decisions = {}
-    for category in ("vitals", "instructions", "metadata"):
-        for key, item in (extraction.get(category) or {}).items():
-            if item is not None:
-                decisions[f"{category}.{key}"] = {"decision": "accept"}
-    for idx, med in enumerate(extraction.get("medications") or []):
-        med_id = med.get("id") or med.get("source_occurrence_id") or f"med_{idx}"
-        decisions[f"med.{med_id}"] = {"decision": "accept"}
+    decisions = explicit_accepts(extraction)
     return {
         "schema_version": "2.0.0",
         "note_id": note["note_id"],
@@ -198,10 +178,8 @@ def test_completion_requires_per_field_decisions_even_when_categories_checked(cl
     headers, note = _new_note(client)
     # The given extraction may or may not contain a named field depending on
     # parser rules; make a source-bound nonempty vital fixture explicitly.
-    from models import Extraction
     with get_session(client.application.config["ENGINE"]) as session:
         ext = session.query(Extraction).filter(Extraction.public_id == note["extraction_id"]).one()
-        import json
         extracted = json.loads(ext.extracted_json)
         extracted["vitals"] = {"heart_rate": {"value": "72 bpm"}}
         ext.extracted_json = json.dumps(extracted)
@@ -220,8 +198,6 @@ def test_completion_requires_per_field_decisions_even_when_categories_checked(cl
 
 def test_server_rejects_same_name_but_edited_client_medication(client):
     headers, note = _new_note(client)
-    from models import Extraction
-    import json
     with get_session(client.application.config["ENGINE"]) as session:
         ext = session.query(Extraction).filter(Extraction.public_id == note["extraction_id"]).one()
         ext.extracted_json = json.dumps({

@@ -1,12 +1,14 @@
 import json
+import logging
 import os
 from flask import Blueprint, jsonify, g
-from sqlalchemy import select, func, or_, and_
-from models import Note, Extraction, Validation, ReviewEvent, OperationalIssue
+from sqlalchemy import or_
+from models import Note, Extraction, ReviewEvent, OperationalIssue
 from config import Config
 from utils.session import require_session
 
 bp = Blueprint("metrics", __name__)
+logger = logging.getLogger(__name__)
 
 _CATEGORIES = ("vitals", "medications", "instructions", "metadata")
 
@@ -50,7 +52,7 @@ def _compute_correction_rates(pairs):
         val_meds_list = validated.get("medications") or []
 
         def get_occ_id(m, idx):
-            return m.get("source_occurrence_id") or m.get("occurrence_id") or m.get("id") or f"med_{idx}"
+            return m.get("source_occurrence_id") or m.get("id") or f"med_{idx}"
 
         ext_meds = {get_occ_id(m, i): m for i, m in enumerate(ext_meds_list)}
         val_meds = {get_occ_id(m, i): m for i, m in enumerate(val_meds_list)}
@@ -105,7 +107,6 @@ def metrics():
     )
 
     current_completed_events = []
-    reviewed_note_ids = set()
     for n in notes_with_head:
         ev = g.db.query(ReviewEvent).filter(ReviewEvent.id == n.review_head_event_id).first()
         if (
@@ -116,49 +117,8 @@ def metrics():
             and ev.derived_outcome in ("reviewed_unchanged", "reviewed_corrected")
         ):
             current_completed_events.append(ev)
-            reviewed_note_ids.add(n.id)
 
-    # 2. Legacy validation fallback/support (excluding notes that have current ReviewEvents or are pending)
-    legacy_query = (
-        select(
-            Validation.status,
-            func.count().label("count"),
-            func.avg(Validation.correction_count).label("avg_corrections"),
-            func.avg(Validation.review_duration_ms).label("avg_review_ms"),
-        )
-        .join(Note, Note.id == Validation.note_id)
-        .where(
-            or_(Note.workspace_id == sid, Note.session_id == sid),
-            Note.review_head_event_id.is_(None),
-            Note.status.in_(["accepted", "corrected", "reviewed_unchanged", "reviewed_corrected"]),
-        )
-    )
-    if reviewed_note_ids:
-        legacy_query = legacy_query.where(Note.id.not_in(reviewed_note_ids))
-    legacy_rows = g.db.execute(legacy_query.group_by(Validation.status)).all()
-
-    # Collect pairs for correction rate
-    val_query = (
-        select(Extraction.extracted_json, Validation.validated_json)
-        .join(Note, Note.id == Validation.note_id)
-        .join(
-            Extraction,
-            or_(
-                Extraction.public_id == Note.current_extraction_id,
-                and_(Note.current_extraction_id.is_(None), Extraction.note_id == Note.id),
-            ),
-        )
-        .where(
-            or_(Note.workspace_id == sid, Note.session_id == sid),
-            Note.review_head_event_id.is_(None),
-            Note.status.in_(["accepted", "corrected", "reviewed_unchanged", "reviewed_corrected"]),
-        )
-    )
-    if reviewed_note_ids:
-        val_query = val_query.where(Note.id.not_in(reviewed_note_ids))
-    val_rows = g.db.execute(val_query).all()
-
-    pairs = [(r.extracted_json, r.validated_json) for r in val_rows]
+    pairs = []
 
     # Include authoritative current ReviewEvent pairs
     for ev in current_completed_events:
@@ -171,13 +131,6 @@ def metrics():
     correction_rates = _compute_correction_rates(pairs)
 
     status_counts = {}
-    for r in legacy_rows:
-        status_counts[r.status] = {
-            "status": r.status,
-            "count": r.count,
-            "avg_corrections": float(r.avg_corrections or 0),
-            "avg_review_ms": float(r.avg_review_ms or 0),
-        }
 
     durations_by_outcome = {}
     corrections_by_outcome = {}
@@ -190,14 +143,17 @@ def metrics():
         corrections = 0
         try:
             decisions = json.loads(ev.item_decisions_json or "{}")
-            for item_key, dec_val in decisions.items():
-                if isinstance(dec_val, dict):
-                    if dec_val.get("decision") in ("edit", "remove", "add"):
+            if isinstance(decisions, dict):
+                for dec_val in decisions.values():
+                    if isinstance(dec_val, dict):
+                        if dec_val.get("decision") in ("edit", "remove", "add"):
+                            corrections += 1
+                    elif isinstance(dec_val, str) and dec_val in ("edit", "remove", "add"):
                         corrections += 1
-                elif isinstance(dec_val, str) and dec_val in ("edit", "remove", "add"):
-                    corrections += 1
-        except Exception:
-            pass
+            else:
+                logger.warning("Expected dict item_decisions_json for review event %s", ev.id)
+        except (json.JSONDecodeError, TypeError) as exc:
+            logger.warning("Failed to parse item_decisions_json for review event %s: %s", ev.id, exc)
         corrections_by_outcome.setdefault(s, []).append(corrections)
 
         if ev.review_duration_ms:
@@ -232,7 +188,7 @@ def metrics():
         if (i.note_id, i.extraction_id) in current_ext_keys or i.note_id is None
     ]
     issues_summary = {
-        "total": len(issues),
+        "total": len(current_issues),
         "open_blockers": sum(1 for i in current_issues if i.severity == "critical_blocker" and i.status == "open"),
         "open_warnings": sum(1 for i in current_issues if i.severity == "warning" and i.status == "open"),
         "resolved": sum(1 for i in current_issues if i.status == "resolved"),

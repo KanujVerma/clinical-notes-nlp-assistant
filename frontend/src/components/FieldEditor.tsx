@@ -50,13 +50,18 @@ export default function FieldEditor({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
 
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
   // Handle external edit trigger (E key shortcut)
   useEffect(() => {
-    if (allowEdit && triggerEdit && !editing) {
+    if (allowEdit && triggerEdit && !editing && (status === "pending" || status === "corrected")) {
+      setDraft(value);
       setEditing(true);
       onEditTriggered?.();
     }
-  }, [triggerEdit]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [triggerEdit, status]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // --- REMOVED ---
   if (status === "removed") {
@@ -105,12 +110,27 @@ export default function FieldEditor({
     );
   }
 
+  function saveEdit() {
+    setEditing(false);
+    onChange(draft, draft !== value ? "corrected" : "accepted");
+  }
+
+  function renderEditControls(ringClass: string, saveBtnClass: string) {
+    return (
+      <div className="mt-1 flex gap-2">
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          className={`flex-1 border border-slate-300 rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 ${ringClass}`}
+        />
+        <button onClick={saveEdit} className={`text-[10px] px-3 py-1 text-white rounded ${saveBtnClass}`}>save</button>
+        <button onClick={() => { setEditing(false); setDraft(value); }} className="text-[10px] px-2 py-1 border border-slate-300 rounded hover:bg-slate-50">cancel</button>
+      </div>
+    );
+  }
+
   // --- CORRECTED ---
   if (status === "corrected") {
-    function saveCorrected() {
-      setEditing(false);
-      onChange(draft, draft !== value ? "corrected" : "accepted");
-    }
     const showDiff = originalValue && originalValue !== value;
     return (
       <div
@@ -121,35 +141,22 @@ export default function FieldEditor({
           <span className="text-[10px] font-semibold uppercase tracking-widest text-amber-600">{label}</span>
           <span className="text-[10px] text-amber-600">corrected</span>
         </div>
-        {/* Diff view: original → corrected */}
-        {showDiff && !editing && (
-          <div className="mt-1 flex items-center gap-2 text-sm">
+        {showDiff && (
+          <div className={`mt-1 flex items-center gap-2 text-sm${editing ? " mb-1" : ""}`}>
             <span className="text-slate-400 line-through">{originalValue}</span>
             <span className="text-slate-400">→</span>
-            <span className="text-amber-700 font-medium">{draft || value}</span>
-          </div>
-        )}
-        {/* Diff view inline above input when editing */}
-        {showDiff && editing && (
-          <div className="mt-1 flex items-center gap-2 text-sm mb-1">
-            <span className="text-slate-400 line-through">{originalValue}</span>
-            <span className="text-slate-400">→</span>
-            <span className="text-amber-700 font-medium">{draft || value}</span>
+            <span className="text-amber-700 font-medium">{editing ? (draft || value) : value}</span>
+            {!editing && explainerKind && <ExplainerTrigger value={value} kind={explainerKind} />}
           </div>
         )}
         {editing ? (
-          <div className="mt-1 flex gap-2">
-            <input value={draft} onChange={(e) => setDraft(e.target.value)}
-              className="flex-1 border border-slate-300 rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-amber-400" />
-            <button onClick={saveCorrected} className="text-[10px] px-3 py-1 bg-amber-500 text-white rounded hover:bg-amber-600">save</button>
-            <button onClick={() => { setEditing(false); setDraft(value); }} className="text-[10px] px-2 py-1 border border-slate-300 rounded hover:bg-slate-50">cancel</button>
-          </div>
+          renderEditControls("focus:ring-amber-400", "bg-amber-500 hover:bg-amber-600")
         ) : (
           !showDiff && (
             <>
               <p className="mt-1 text-sm text-slate-700" onClick={() => { if (allowEdit) setEditing(true); }}
-                data-testid="field-value">{draft}</p>
-              {explainerKind && <ExplainerTrigger value={draft} kind={explainerKind} />}
+                data-testid="field-value">{value}</p>
+              {explainerKind && <ExplainerTrigger value={value} kind={explainerKind} />}
             </>
           )
         )}
@@ -164,11 +171,6 @@ export default function FieldEditor({
   }
 
   // --- PENDING (inactive or active) ---
-  function savePending() {
-    setEditing(false);
-    onChange(draft, draft !== value ? "corrected" : "accepted");
-  }
-
   return (
     <div
       className={`group rounded-lg border border-slate-200 px-3 py-2.5 transition-all duration-150 cursor-pointer
@@ -204,16 +206,11 @@ export default function FieldEditor({
         )}
       </div>
       {editing ? (
-        <div className="mt-1 flex gap-2">
-          <input value={draft} onChange={(e) => setDraft(e.target.value)}
-            className="flex-1 border border-slate-300 rounded px-2 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-blue-400" />
-          <button onClick={savePending} className="text-[10px] px-3 py-1 bg-blue-600 text-white rounded hover:bg-blue-700">save</button>
-          <button onClick={() => { setEditing(false); setDraft(value); }} className="text-[10px] px-2 py-1 border border-slate-300 rounded hover:bg-slate-50">cancel</button>
-        </div>
+        renderEditControls("focus:ring-blue-400", "bg-blue-600 hover:bg-blue-700")
       ) : (
         <>
-          <p className="mt-1 text-sm text-slate-700" data-testid="field-value">{draft}</p>
-          {explainerKind && <ExplainerTrigger value={draft} kind={explainerKind} />}
+          <p className="mt-1 text-sm text-slate-700" data-testid="field-value">{value}</p>
+          {explainerKind && <ExplainerTrigger value={value} kind={explainerKind} />}
         </>
       )}
     </div>

@@ -17,7 +17,7 @@ def list_issues():
         try:
             query = query.filter(OperationalIssue.note_id == int(note_id))
         except ValueError:
-            pass
+            return jsonify({"error": "note_id must be an integer", "code": "INVALID_NOTE_ID"}), 400
 
     status = request.args.get("status")
     if status:
@@ -70,7 +70,11 @@ def update_issue_disposition(issue_id: str):
     if not issue:
         return jsonify({"error": "Issue not found", "code": "NOT_FOUND"}), 404
 
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "request body must be a JSON object", "code": "INVALID_INPUT"}), 400
     disposition = body.get("disposition")
     reason = body.get("reason", "")
     if disposition not in ("acknowledged", "dismissed", "resolved"):

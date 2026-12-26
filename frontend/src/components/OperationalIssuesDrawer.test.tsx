@@ -41,7 +41,7 @@ vi.mock("../api/client", () => ({
 describe("OperationalIssuesDrawer durable AI jobs", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    vi.mocked(api.getCapabilities).mockResolvedValue({ mode: "local" } as never);
+    vi.mocked(api.getCapabilities).mockResolvedValue({ mode: "local" });
   });
 
   it("queues a source-bound job and polls its completed immutable result", async () => {
@@ -87,7 +87,7 @@ describe("OperationalIssuesDrawer durable AI jobs", () => {
       status: "resolved",
       severity: "warning",
       safe_explanation: "Synthetic source discrepancy resolved after review.",
-    }] as never);
+    }] );
 
     render(
       <OperationalIssuesDrawer
@@ -109,7 +109,7 @@ describe("OperationalIssuesDrawer durable AI jobs", () => {
   });
 
   it("blocks local inference controls in hosted mode", async () => {
-    vi.mocked(api.getCapabilities).mockResolvedValueOnce({ mode: "hosted_demo" } as never);
+    vi.mocked(api.getCapabilities).mockResolvedValueOnce({ mode: "hosted_demo" });
     render(
       <OperationalIssuesDrawer
         noteId={7}
@@ -121,5 +121,65 @@ describe("OperationalIssuesDrawer durable AI jobs", () => {
     );
     expect(await screen.findByText(/Live AI disabled in hosted sandbox/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Request Proposals/i })).not.toBeInTheDocument();
+  });
+
+  it("ignores stale loadIssues responses from a previous revision binding", async () => {
+    type IssuesResp = Awaited<ReturnType<typeof api.getIssues>>;
+    let resolveFirst!: (v: IssuesResp) => void;
+    let resolveSecond!: (v: IssuesResp) => void;
+    vi.mocked(api.getIssues)
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+    const onIssuesUpdated = vi.fn();
+
+    const { rerender } = render(
+      <OperationalIssuesDrawer
+        noteId={7}
+        revisionId="rev-1"
+        extractionId="ext-1"
+        isOpen={true}
+        onToggle={() => {}}
+        onIssuesUpdated={onIssuesUpdated}
+      />,
+    );
+
+    rerender(
+      <OperationalIssuesDrawer
+        noteId={7}
+        revisionId="rev-2"
+        extractionId="ext-2"
+        isOpen={true}
+        onToggle={() => {}}
+        onIssuesUpdated={onIssuesUpdated}
+      />,
+    );
+
+    resolveSecond([{
+      id: "new-issue",
+      note_id: 7,
+      source_revision_id: "rev-2",
+      extraction_id: "ext-2",
+      issue_code: "FRESH_CODE",
+      status: "open",
+      severity: "warning",
+      safe_explanation: "Fresh issue.",
+    }]);
+    expect(await screen.findByText("FRESH_CODE")).toBeInTheDocument();
+    expect(onIssuesUpdated).toHaveBeenCalledWith(0);
+
+    resolveFirst([{
+      id: "stale-issue",
+      note_id: 7,
+      source_revision_id: "rev-1",
+      extraction_id: "ext-1",
+      issue_code: "STALE_BLOCKER",
+      status: "open",
+      severity: "critical_blocker",
+      safe_explanation: "Stale blocker.",
+    }]);
+    await Promise.resolve();
+    expect(screen.queryByText("STALE_BLOCKER")).not.toBeInTheDocument();
+    expect(screen.getByText("FRESH_CODE")).toBeInTheDocument();
+    expect(onIssuesUpdated).toHaveBeenLastCalledWith(0);
   });
 });

@@ -2,13 +2,13 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import EvidenceShowcase from "./EvidenceShowcase";
-import { api } from "../api/client";
+import { api, type PublicShowcaseEvidence } from "../api/client";
 
 vi.mock("../api/client", () => ({
   api: { getPublicShowcaseEvidence: vi.fn() },
 }));
 
-const example = {
+const example: PublicShowcaseEvidence = {
   schema_version: "1",
   synthetic_only: true,
   ready_for_clinical_use: false,
@@ -105,7 +105,7 @@ describe("EvidenceShowcase", () => {
   beforeEach(() => vi.resetAllMocks());
 
   it("labels the real OCR baseline and never invents local model results", async () => {
-    vi.mocked(api.getPublicShowcaseEvidence).mockResolvedValue(example as never);
+    vi.mocked(api.getPublicShowcaseEvidence).mockResolvedValue(example);
     renderPage();
     expect(await screen.findByText("Recorded Tesseract OCR baseline")).toBeInTheDocument();
     expect(screen.getByText("3.83%")).toBeInTheDocument();
@@ -134,7 +134,7 @@ describe("EvidenceShowcase", () => {
           }],
         }],
       },
-    } as never);
+    });
     renderPage();
     expect(await screen.findByText(/Still requires independent source review/)).toBeInTheDocument();
     expect(screen.getByText("glm-ocr")).toBeInTheDocument();

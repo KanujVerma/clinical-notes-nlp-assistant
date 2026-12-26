@@ -1,15 +1,5 @@
-import sys, os, pytest
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from app import create_app
-
 SID = "test-session-abc"
 SID2 = "other-session-xyz"
-
-@pytest.fixture
-def client(tmp_path):
-    app = create_app({"TESTING": True, "DATABASE_URL": "sqlite:///" + str(tmp_path / "test.db")})
-    with app.test_client() as c:
-        yield c
 
 
 def _create_note(client, sid=SID, text="BP: 120/80."):
@@ -18,7 +8,7 @@ def _create_note(client, sid=SID, text="BP: 120/80."):
     return resp.get_json()["note_id"]
 
 
-def _validate_note(client, note_id, sid=SID):
+def _validate_note(client, note_id):
     from models import Validation
     from utils.db import get_session
     with get_session(client.application.config["ENGINE"]) as s:

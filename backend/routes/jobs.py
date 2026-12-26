@@ -1,8 +1,12 @@
 import json
-import hashlib
 from flask import Blueprint, g, jsonify, request
-from sqlalchemy.exc import IntegrityError
 from models import Job, Note
+from utils.job_idempotency import (
+    commit_job_with_idempotency,
+    find_job_by_idempotency_key,
+    hash_job_request,
+    is_valid_idempotency_key,
+)
 from utils.session import require_session
 from config import Config
 
@@ -58,18 +62,15 @@ def create_job():
     revision_id = body.get("source_revision_id")
 
     idempotency_key = body.get("idempotency_key")
-    if idempotency_key is not None and (
-        not isinstance(idempotency_key, str) or not idempotency_key.strip()
-        or len(idempotency_key) > 128
-    ):
+    if not is_valid_idempotency_key(idempotency_key):
         return jsonify({"error": "Invalid idempotency key", "code": "INVALID_IDEMPOTENCY_KEY"}), 422
 
-    request_hash = hashlib.sha256(json.dumps({
+    request_hash = hash_job_request({
         "kind": kind,
         "note_id": note_id,
         "source_revision_id": revision_id,
         "payload": {},
-    }, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+    })
 
     def replay_or_conflict(existing):
         if existing.request_hash != request_hash:
@@ -83,13 +84,9 @@ def create_job():
         }), 200
 
     # Replay matching existing job before checking current source revision freshness
-    if idempotency_key:
-        existing = g.db.query(Job).filter(
-            Job.workspace_id == sid,
-            Job.idempotency_key == idempotency_key,
-        ).first()
-        if existing:
-            return replay_or_conflict(existing)
+    existing = find_job_by_idempotency_key(g.db, sid, idempotency_key)
+    if existing:
+        return replay_or_conflict(existing)
 
     if kind == "extraction":
         if type(note_id) is not int or not isinstance(revision_id, str):
@@ -115,19 +112,7 @@ def create_job():
         request_hash=request_hash,
         payload_json="{}",
     )
-    g.db.add(job)
-    try:
-        g.db.commit()
-    except IntegrityError:
-        g.db.rollback()
-        if not idempotency_key:
-            raise
-        # Unique DB index catches two simultaneous creators of the same key.
-        existing = g.db.query(Job).filter(
-            Job.workspace_id == sid,
-            Job.idempotency_key == idempotency_key,
-        ).first()
-        if existing:
-            return replay_or_conflict(existing)
-        raise
+    replay = commit_job_with_idempotency(g.db, sid, job, idempotency_key, replay_or_conflict)
+    if replay is not None:
+        return replay
     return jsonify({"job_id": job.id, "kind": job.kind, "status": job.status}), 202

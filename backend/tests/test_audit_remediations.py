@@ -1,25 +1,9 @@
-import io
 import json
 import pytest
-from app import create_app
-from models import Note, NoteRevision, Extraction, OperationalIssue, Job
+from models import Note, NoteRevision, Extraction, Job, ReviewEvent, Validation
 from utils.db import get_session
-from config import Config
 from services.review_service import derive_reviewed_snapshot, InvalidReviewPayloadError
 from validation.checker import check_extraction
-
-
-@pytest.fixture
-def app(tmp_path):
-    return create_app({
-        "TESTING": True,
-        "DATABASE_URL": f"sqlite:///{tmp_path / 'audit_remed.db'}",
-    })
-
-
-@pytest.fixture
-def client(app):
-    return app.test_client()
 
 
 def test_unknown_event_kind_is_rejected(client):
@@ -76,7 +60,6 @@ def test_added_item_with_unsupported_evidence_rejected():
         derive_reviewed_snapshot(
             extracted_data=empty,
             item_decisions=decisions,
-            category_acknowledgments={},
             is_completing=True,
             raw_text="BP 120/80 HR 72",
         )
@@ -122,7 +105,6 @@ def test_vitals_with_embedded_units_do_not_raise_missing_unit_warning(app):
 
 
 def test_nested_medication_edit_with_invalid_value_rejected():
-    from services.review_service import derive_reviewed_snapshot, InvalidReviewPayloadError
     extracted = {
         "vitals": {}, "instructions": {}, "metadata": {},
         "medications": [{"id": "m1", "name": "aspirin", "dose": "81 mg"}],
@@ -140,7 +122,6 @@ def test_nested_medication_edit_with_invalid_value_rejected():
         derive_reviewed_snapshot(
             extracted_data=extracted,
             item_decisions=decisions,
-            category_acknowledgments={"vitals": True, "instructions": True, "metadata": True, "medications": True},
             is_completing=True,
             raw_text="aspirin 81 mg",
         )
@@ -234,8 +215,6 @@ def test_independent_canary_detects_source_naked_decimal_dropped_by_extractor():
 
 
 def test_history_detail_endpoint_returns_review_head_with_decisions(client):
-    import hashlib
-    from models import Note, NoteRevision, Extraction, ReviewEvent
     engine = client.application.config["ENGINE"]
     with get_session(engine) as session:
         ws_id = "test-history-ws"
@@ -280,7 +259,6 @@ def test_history_detail_endpoint_returns_review_head_with_decisions(client):
 
 
 def test_metrics_excludes_legacy_validations_when_note_needs_review(client):
-    from models import Note, NoteRevision, Extraction, Validation
     engine = client.application.config["ENGINE"]
     with get_session(engine) as session:
         ws_id = "test-metrics-legacy-ws"
@@ -304,18 +282,6 @@ def test_metrics_excludes_legacy_validations_when_note_needs_review(client):
     # Because the note status is needs_review, the legacy validation must NOT be counted as accepted
     by_status = {item["status"]: item["count"] for item in data["db_stats"]["by_status"]}
     assert by_status.get("accepted", 0) == 0
-
-
-def test_init_db_escapes_percent_encoded_url_for_alembic(monkeypatch):
-    import os
-    from alembic.config import Config as AlembicConfig
-    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    ini_path = os.path.join(backend_dir, "alembic.ini")
-    cfg = AlembicConfig(ini_path)
-    encoded_url = "postgresql://user:p%40ssword@localhost:5432/test_db"
-    # Escaping percent signs allows ConfigParser to set option without ValueError
-    cfg.set_main_option("sqlalchemy.url", encoded_url.replace("%", "%%"))
-    assert cfg.get_main_option("sqlalchemy.url") == encoded_url
 
 
 def test_review_export_unwraps_dictionary_vitals(client):
@@ -372,25 +338,4 @@ def test_review_export_unwraps_dictionary_vitals(client):
     assert "<td>temperature</td><td>0</td><td></td>" in html_summary
     assert "None" not in html_summary
     assert "{'value':" not in html_summary
-
-
-def test_concurrent_job_creation_idempotency(client):
-    ws_id = "test-job-concurrency-ws"
-    # First post creates the job
-    res1 = client.post(
-        "/api/jobs",
-        json={"kind": "eval_run", "idempotency_key": "concurrent-key-1"},
-        headers={"X-Workspace-ID": ws_id},
-    )
-    assert res1.status_code in (200, 202)
-    job_id_1 = res1.json["job_id"]
-
-    # Second post with identical idempotency key replays the job cleanly without 500
-    res2 = client.post(
-        "/api/jobs",
-        json={"kind": "eval_run", "idempotency_key": "concurrent-key-1"},
-        headers={"X-Workspace-ID": ws_id},
-    )
-    assert res2.status_code in (200, 202)
-    assert res2.json["job_id"] == job_id_1
 

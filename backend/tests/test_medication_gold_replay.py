@@ -477,7 +477,6 @@ def test_gold_vs_saved_ocr_replay_is_real_and_improves_legacy_parser():
     assert result["corpus_role"] == "seen_development_cases_not_independent_holdout"
     assert result["original_model_scores_unchanged"]["glm_ocr"]["tp"] == 6
     assert result["original_model_scores_unchanged"]["tesseract"]["tp"] == 0
-    expected_support = 46
     gold = result["results"]["gold_text"]
     glm = result["results"]["glm_ocr"]
     tesseract = result["results"]["tesseract"]

@@ -18,13 +18,11 @@ describe('API client AI explain methods', () => {
         modelUsed: 'claude-haiku-4-5-20251001',
       };
 
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: async () => mockResponse,
-        })
-      );
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => mockResponse,
+      });
+      vi.stubGlobal('fetch', fetchMock);
 
       const request: AiExplainRequest = {
         kind: 'medication',
@@ -34,8 +32,13 @@ describe('API client AI explain methods', () => {
       const result = await api.aiExplain(request);
 
       expect(result).toEqual(mockResponse);
-      expect(result.explanation.whatItIs).toBe('A common diabetes medication');
-      expect(result.modelUsed).toBe('claude-haiku-4-5-20251001');
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/explain',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify(request),
+        })
+      );
     });
 
     it('throws on 503', async () => {
@@ -61,35 +64,31 @@ describe('API client AI explain methods', () => {
     it('returns available true', async () => {
       const mockResponse = { available: true };
 
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: async () => mockResponse,
-        })
-      );
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => mockResponse,
+      });
+      vi.stubGlobal('fetch', fetchMock);
 
       const result = await api.getAiStatus();
 
       expect(result).toEqual(mockResponse);
-      expect(result.available).toBe(true);
+      expect(fetchMock).toHaveBeenCalledWith('/api/explain/status', expect.anything());
     });
 
     it('returns available false', async () => {
       const mockResponse = { available: false };
 
-      vi.stubGlobal(
-        'fetch',
-        vi.fn().mockResolvedValue({
-          ok: true,
-          json: async () => mockResponse,
-        })
-      );
+      const fetchMock = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => mockResponse,
+      });
+      vi.stubGlobal('fetch', fetchMock);
 
       const result = await api.getAiStatus();
 
       expect(result).toEqual(mockResponse);
-      expect(result.available).toBe(false);
+      expect(fetchMock).toHaveBeenCalledWith('/api/explain/status', expect.anything());
     });
   });
 });

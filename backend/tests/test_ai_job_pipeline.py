@@ -3,28 +3,10 @@
 No paid, external or real model calls. Separate live-model measurements are
 covered by the optional vision_benchmark.py command on the owner's Mac.
 """
-import json
-
-import pytest
-
-from app import create_app
 from models import InferenceRun, Note, ReviewEvent
 from services.inference_pipeline import InferenceBindingError
 from utils.db import get_session
 from worker import run_worker_loop
-
-
-@pytest.fixture
-def app(tmp_path):
-    return create_app({
-        "TESTING": True,
-        "DATABASE_URL": f"sqlite:///{tmp_path / 'ai_jobs.db'}",
-    })
-
-
-@pytest.fixture
-def client(app):
-    return app.test_client()
 
 
 def _note(client, workspace_id="synthetic-ai-job-workspace"):

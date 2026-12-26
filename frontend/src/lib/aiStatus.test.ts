@@ -1,9 +1,13 @@
 import { renderHook, act } from '@testing-library/react';
-import { vi, describe, it, expect, beforeEach } from 'vitest';
+import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest';
 
 // Reset module-level cache between tests
 beforeEach(async () => {
   vi.resetModules();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe('useAiAvailable', () => {
@@ -14,6 +18,7 @@ describe('useAiAvailable', () => {
     const { useAiAvailable } = await import('./aiStatus');
     const { result } = renderHook(() => useAiAvailable());
     expect(result.current).toBe(false); // starts false before resolve
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
   });
 
   it('returns true after status resolves as available', async () => {

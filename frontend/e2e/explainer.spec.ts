@@ -4,19 +4,10 @@
  *   backend: python app.py  (port 5000)
  *   frontend: npm run dev   (port 5173)
  */
-import { test, expect, Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
+import { waitForReviewPage } from "./helpers";
 
 const BASE = "http://localhost:5173";
-
-// ── helpers ────────────────────────────────────────────────────────────────
-
-async function waitForReviewPage(page: Page) {
-  await expect(page).toHaveURL(/\/review\/\d+/, { timeout: 15_000 });
-  // Wait for the Reviewer header — present regardless of field statuses
-  await expect(page.getByText("Reviewer", { exact: true })).toBeVisible({ timeout: 10_000 });
-}
-
-// ── tests ──────────────────────────────────────────────────────────────────
 
 test("Medication popover — info icon shows explanation and disclaimer", async ({ page }) => {
   await page.goto(BASE);
@@ -41,21 +32,14 @@ Return to clinic in 2 weeks.`;
 
   await waitForReviewPage(page);
 
-  // Find the info icon next to the metformin name field
   const infoIcon = page.getByRole("button", { name: /show explanation/i }).first();
   await expect(infoIcon).toBeVisible();
 
-  // Click to open popover
   await infoIcon.click();
 
-  // Assert popover shows medication name and disclaimer
   await expect(page.locator('[data-testid="popover"]').getByText("Metformin")).toBeVisible();
   await expect(page.getByText(/Informational only — not medical advice\./i)).toBeVisible();
 
-  // Press Escape to close popover
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(200);
-
-  // Assert popover is closed
   await expect(page.locator('[data-testid="popover"]')).not.toBeVisible();
 });

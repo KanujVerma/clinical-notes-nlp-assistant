@@ -13,7 +13,7 @@ bp = Blueprint("validate", __name__)
 
 @bp.post("/api/validate")
 def validate():
-    sid = require_session()
+    require_session()
     body = request.get_json(silent=True)
     required = {
         "note_id",

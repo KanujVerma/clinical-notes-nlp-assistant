@@ -1,7 +1,5 @@
-import sys, os, json, pytest
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+import pytest
 from app import create_app
-from utils.corrections import compute_correction_count
 
 SID = "test-session-abc"
 SID2 = "other-session-xyz"
@@ -139,12 +137,6 @@ def test_validate_nonexistent_extraction_returns_400(client):
     }
     resp = client.post("/api/validate", json=payload, headers={"X-Session-ID": SID})
     assert resp.status_code == 400
-
-
-def test_correction_count_computed():
-    ext = {"vitals": {"blood_pressure": {"value": "120/80"}}, "medications": [], "instructions": {}, "metadata": {}}
-    val = {"vitals": {"blood_pressure": {"value": "130/85"}}, "medications": [], "instructions": {}, "metadata": {}}
-    assert compute_correction_count(ext, val) == 1
 
 
 def test_metrics_null_eval_when_no_results_file(client):

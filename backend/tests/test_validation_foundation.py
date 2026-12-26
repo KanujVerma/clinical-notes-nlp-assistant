@@ -12,7 +12,7 @@ from models import (
     OperationalIssue,
     Workspace,
 )
-from schemas.review import ReviewMutationRequest, IssueDisposition
+from schemas.review import ReviewMutationRequest
 from services.review_service import (
     process_review_mutation,
     StaleReviewError,
@@ -170,20 +170,24 @@ def test_review_service_atomic_write_and_derived_outcome_unchanged(db_session):
     assert note.review_head_event_id == event.id
 
 
-def test_review_service_atomic_write_and_derived_outcome_corrected(db_session):
-    raw_text = "Patient on Lisinopril."
+def _seed_review_note(
+    db_session,
+    note_id: int,
+    raw_text: str,
+    extracted_json: str = "{}",
+    lock_version: int = 0,
+    add_workspace: bool = False,
+    commit: bool = True,
+):
     text_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-
-    ws = Workspace(id="ws-123")
-    db_session.add(ws)
-
-    note = Note(id=2, workspace_id="ws-123", raw_text=raw_text, source="paste", lock_version=0)
+    if add_workspace:
+        db_session.add(Workspace(id="ws-123"))
+    note = Note(id=note_id, workspace_id="ws-123", raw_text=raw_text, source="paste", lock_version=lock_version)
     db_session.add(note)
     db_session.flush()
-
     rev = NoteRevision(
-        id="rev-2",
-        note_id=2,
+        id=f"rev-{note_id}",
+        note_id=note_id,
         workspace_id="ws-123",
         revision_number=1,
         raw_text=raw_text,
@@ -191,38 +195,57 @@ def test_review_service_atomic_write_and_derived_outcome_corrected(db_session):
         sha256=text_hash,
     )
     db_session.add(rev)
-
     ext = Extraction(
-        id=2,
-        public_id="ext-2",
-        note_id=2,
+        id=note_id,
+        public_id=f"ext-{note_id}",
+        note_id=note_id,
         workspace_id="ws-123",
-        source_revision_id="rev-2",
-        extracted_json=json.dumps({"medications": [{"id": "m2", "name": "Lisinopril"}]}),
+        source_revision_id=f"rev-{note_id}",
+        extracted_json=extracted_json,
         pipeline_version="1.0.0",
     )
     db_session.add(ext)
+    note.current_source_revision_id = f"rev-{note_id}"
+    note.current_extraction_id = f"ext-{note_id}"
+    if commit:
+        db_session.commit()
+    return note, text_hash
 
-    note.current_source_revision_id = "rev-2"
-    note.current_extraction_id = "ext-2"
-    db_session.commit()
 
-    req = ReviewMutationRequest(
-        note_id=2,
-        source_revision_id="rev-2",
-        extraction_id="ext-2",
-        source_hash=text_hash,
-        expected_lock_version=0,
-        expected_head_event_id=None,
-        event_kind="review_completed",
-        item_decisions={"m2.name": {"decision": "edit", "value": "Lisinopril 20mg"}},
-        category_acknowledgments={
-            "metadata": True,
-            "vitals": True,
-            "medications": True,
-            "instructions": True,
-        },
+def _all_acks():
+    return {
+        "metadata": True,
+        "vitals": True,
+        "medications": True,
+        "instructions": True,
+    }
+
+
+def _make_review_req(note_id: int, text_hash: str, **overrides) -> ReviewMutationRequest:
+    params = {
+        "note_id": note_id,
+        "source_revision_id": f"rev-{note_id}",
+        "extraction_id": f"ext-{note_id}",
+        "source_hash": text_hash,
+        "expected_lock_version": 0,
+        "expected_head_event_id": None,
+        "event_kind": "review_completed",
+        "item_decisions": {},
+        "category_acknowledgments": _all_acks(),
+    }
+    params.update(overrides)
+    return ReviewMutationRequest(**params)
+
+
+def test_review_service_atomic_write_and_derived_outcome_corrected(db_session):
+    note, text_hash = _seed_review_note(
+        db_session,
+        2,
+        "Patient on Lisinopril.",
+        extracted_json=json.dumps({"medications": [{"id": "m2", "name": "Lisinopril"}]}),
+        add_workspace=True,
     )
+    req = _make_review_req(2, text_hash, item_decisions={"m2.name": {"decision": "edit", "value": "Lisinopril 20mg"}})
 
     event, is_replay = process_review_mutation(db_session, "ws-123", req)
     assert not is_replay
@@ -232,212 +255,39 @@ def test_review_service_atomic_write_and_derived_outcome_corrected(db_session):
 
 
 def test_review_service_rejects_stale_mutation(db_session):
-    raw_text = "Some note text."
-    text_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-
-    note = Note(id=3, workspace_id="ws-123", raw_text=raw_text, source="paste", lock_version=1)
-    db_session.add(note)
-    db_session.flush()
-
-    rev = NoteRevision(
-        id="rev-3",
-        note_id=3,
-        workspace_id="ws-123",
-        revision_number=1,
-        raw_text=raw_text,
-        normalized_text=raw_text,
-        sha256=text_hash,
-    )
-    db_session.add(rev)
-
-    ext = Extraction(
-        id=3,
-        public_id="ext-3",
-        note_id=3,
-        workspace_id="ws-123",
-        source_revision_id="rev-3",
-        extracted_json="{}",
-        pipeline_version="1.0.0",
-    )
-    db_session.add(ext)
-
-    note.current_source_revision_id = "rev-3"
-    note.current_extraction_id = "ext-3"
-    db_session.commit()
-
-    req = ReviewMutationRequest(
-        note_id=3,
-        source_revision_id="rev-3",
-        extraction_id="ext-3",
-        source_hash=text_hash,
-        expected_lock_version=0,  # STALE: current is 1!
-        expected_head_event_id=None,
-        event_kind="review_completed",
-        item_decisions={},
-        category_acknowledgments={
-            "metadata": True,
-            "vitals": True,
-            "medications": True,
-            "instructions": True,
-        },
-    )
+    _, text_hash = _seed_review_note(db_session, 3, "Some note text.", lock_version=1)
+    req = _make_review_req(3, text_hash)
 
     with pytest.raises(StaleReviewError):
         process_review_mutation(db_session, "ws-123", req)
 
 
 def test_review_service_idempotency_replay_and_conflict(db_session):
-    raw_text = "Idempotency test note."
-    text_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
+    _, text_hash = _seed_review_note(db_session, 4, "Idempotency test note.")
+    req = _make_review_req(4, text_hash, idempotency_key="key-abc-123")
 
-    note = Note(id=4, workspace_id="ws-123", raw_text=raw_text, source="paste", lock_version=0)
-    db_session.add(note)
-    db_session.flush()
-
-    rev = NoteRevision(
-        id="rev-4",
-        note_id=4,
-        workspace_id="ws-123",
-        revision_number=1,
-        raw_text=raw_text,
-        normalized_text=raw_text,
-        sha256=text_hash,
-    )
-    db_session.add(rev)
-
-    ext = Extraction(
-        id=4,
-        public_id="ext-4",
-        note_id=4,
-        workspace_id="ws-123",
-        source_revision_id="rev-4",
-        extracted_json="{}",
-        pipeline_version="1.0.0",
-    )
-    db_session.add(ext)
-
-    note.current_source_revision_id = "rev-4"
-    note.current_extraction_id = "ext-4"
-    db_session.commit()
-
-    req = ReviewMutationRequest(
-        note_id=4,
-        source_revision_id="rev-4",
-        extraction_id="ext-4",
-        source_hash=text_hash,
-        expected_lock_version=0,
-        expected_head_event_id=None,
-        idempotency_key="key-abc-123",
-        event_kind="review_completed",
-        item_decisions={},
-        category_acknowledgments={
-            "metadata": True,
-            "vitals": True,
-            "medications": True,
-            "instructions": True,
-        },
-    )
-
-    # First attempt: succeeds
     ev1, is_replay1 = process_review_mutation(db_session, "ws-123", req)
     assert not is_replay1
 
-    # Exact retry with same idempotency key: succeeds as replay
     ev2, is_replay2 = process_review_mutation(db_session, "ws-123", req)
     assert is_replay2
     assert ev2.id == ev1.id
 
-    # Conflicting retry with same key but altered payload: raises IdempotencyConflictError
     req_conflict = req.model_copy(update={"event_kind": "draft_saved"})
     with pytest.raises(IdempotencyConflictError):
         process_review_mutation(db_session, "ws-123", req_conflict)
 
 
 def test_review_service_rejects_incomplete_acknowledgments(db_session):
-    raw_text = "Completeness check note."
-    text_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-
-    note = Note(id=5, workspace_id="ws-123", raw_text=raw_text, source="paste", lock_version=0)
-    db_session.add(note)
-    db_session.flush()
-
-    rev = NoteRevision(
-        id="rev-5",
-        note_id=5,
-        workspace_id="ws-123",
-        revision_number=1,
-        raw_text=raw_text,
-        normalized_text=raw_text,
-        sha256=text_hash,
-    )
-    db_session.add(rev)
-
-    ext = Extraction(
-        id=5,
-        public_id="ext-5",
-        note_id=5,
-        workspace_id="ws-123",
-        source_revision_id="rev-5",
-        extracted_json="{}",
-        pipeline_version="1.0.0",
-    )
-    db_session.add(ext)
-
-    note.current_source_revision_id = "rev-5"
-    note.current_extraction_id = "ext-5"
-    db_session.commit()
-
-    req = ReviewMutationRequest(
-        note_id=5,
-        source_revision_id="rev-5",
-        extraction_id="ext-5",
-        source_hash=text_hash,
-        expected_lock_version=0,
-        expected_head_event_id=None,
-        event_kind="review_completed",
-        item_decisions={},
-        category_acknowledgments={
-            "metadata": True,
-            "vitals": True,
-            # Missing medications and instructions!
-        },
-    )
+    _, text_hash = _seed_review_note(db_session, 5, "Completeness check note.")
+    req = _make_review_req(5, text_hash, category_acknowledgments={"metadata": True, "vitals": True})
 
     with pytest.raises(IncompleteReviewError):
         process_review_mutation(db_session, "ws-123", req)
 
 
 def test_review_service_blocks_on_open_critical_issues(db_session):
-    raw_text = "Critical blocker check note."
-    text_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
-
-    note = Note(id=6, workspace_id="ws-123", raw_text=raw_text, source="paste", lock_version=0)
-    db_session.add(note)
-    db_session.flush()
-
-    rev = NoteRevision(
-        id="rev-6",
-        note_id=6,
-        workspace_id="ws-123",
-        revision_number=1,
-        raw_text=raw_text,
-        normalized_text=raw_text,
-        sha256=text_hash,
-    )
-    db_session.add(rev)
-
-    ext = Extraction(
-        id=6,
-        public_id="ext-6",
-        note_id=6,
-        workspace_id="ws-123",
-        source_revision_id="rev-6",
-        extracted_json="{}",
-        pipeline_version="1.0.0",
-    )
-    db_session.add(ext)
-
-    # Open critical issue
+    _, text_hash = _seed_review_note(db_session, 6, "Critical blocker check note.", commit=False)
     issue = OperationalIssue(
         id="iss-crit-1",
         workspace_id="ws-123",
@@ -450,27 +300,8 @@ def test_review_service_blocks_on_open_critical_issues(db_session):
         status="open",
     )
     db_session.add(issue)
-
-    note.current_source_revision_id = "rev-6"
-    note.current_extraction_id = "ext-6"
     db_session.commit()
-
-    req = ReviewMutationRequest(
-        note_id=6,
-        source_revision_id="rev-6",
-        extraction_id="ext-6",
-        source_hash=text_hash,
-        expected_lock_version=0,
-        expected_head_event_id=None,
-        event_kind="review_completed",
-        item_decisions={},
-        category_acknowledgments={
-            "metadata": True,
-            "vitals": True,
-            "medications": True,
-            "instructions": True,
-        },
-    )
+    req = _make_review_req(6, text_hash)
 
     with pytest.raises(BlockedReviewError):
         process_review_mutation(db_session, "ws-123", req)
@@ -479,11 +310,7 @@ def test_review_service_blocks_on_open_critical_issues(db_session):
 def test_concurrent_review_writer_race_detected_and_rejected(tmp_path):
     """A18: Real two-connection barrier test verifying optimistic lock CAS rejection."""
     import threading
-    import hashlib
     from utils.db import get_engine, init_db, get_session
-    from models import Note, NoteRevision, Extraction, ReviewEvent
-    from schemas.review import ReviewMutationRequest
-    from services.review_service import process_review_mutation
 
     db_path = str(tmp_path / "concurrent_review.db")
     engine = get_engine(f"sqlite:///{db_path}")
@@ -569,11 +396,7 @@ def test_concurrent_review_writer_race_detected_and_rejected(tmp_path):
 def test_idempotent_retry_and_conflicting_idempotency_key(tmp_path):
     """A19: Concurrent barrier test verifying identical replay vs conflicting payload."""
     import threading
-    import hashlib
     from utils.db import get_engine, init_db, get_session
-    from models import Note, NoteRevision, Extraction, ReviewEvent
-    from schemas.review import ReviewMutationRequest
-    from services.review_service import process_review_mutation, IdempotencyConflictError
 
     db_path = str(tmp_path / "concurrent_idemp.db")
     engine = get_engine(f"sqlite:///{db_path}")

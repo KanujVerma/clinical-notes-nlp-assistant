@@ -1,13 +1,6 @@
 // frontend/src/components/NoteViewer.tsx
 import { ExtractionResult } from "../types";
-
-interface Span {
-  start: number;
-  end: number;
-  category: "vitals" | "medications" | "instructions" | "metadata";
-  fieldKey: string;  // matches FieldMap key: "vitals.bp", "med.0.name", "instr.follow_up", "meta.patient_name"
-  label: string;     // human-readable, for title attribute
-}
+import { collectEvidenceItems } from "../utils/evidenceItems";
 
 const CAT_BG: Record<string, string> = {
   vitals:       "bg-blue-100 text-blue-900",
@@ -37,39 +30,16 @@ const SECTION_LABEL: Record<string, string> = {
   instructions: "INSTRUCTIONS",
 };
 
-function collectSpans(extracted: ExtractionResult): Span[] {
-  const spans: Span[] = [];
-
-  Object.entries(extracted.vitals).forEach(([k, v]) => {
-    if (v?.span) spans.push({
-      start: v.span[0], end: v.span[1],
-      category: "vitals", fieldKey: `vitals.${k}`, label: k,
-    });
-  });
-
-  extracted.medications.forEach((m, i) => {
-    const medId = (m as any).id || (m as any).source_occurrence_id || `med_${i}`;
-    if (m?.span) spans.push({
-      start: m.span[0], end: m.span[1],
-      category: "medications", fieldKey: `med.${medId}.name`, label: m.name,
-    });
-  });
-
-  Object.entries(extracted.instructions).forEach(([k, v]) => {
-    if (v?.span) spans.push({
-      start: v.span[0], end: v.span[1],
-      category: "instructions", fieldKey: `instr.${k}`, label: k,
-    });
-  });
-
-  Object.entries(extracted.metadata).forEach(([k, v]) => {
-    if (v?.span) spans.push({
-      start: v.span[0], end: v.span[1],
-      category: "metadata", fieldKey: `meta.${k}`, label: k,
-    });
-  });
-
-  return spans.sort((a, b) => a.start - b.start);
+function collectSpans(extracted: ExtractionResult) {
+  return collectEvidenceItems(extracted)
+    .map((item) => ({
+      start: item.span[0],
+      end: item.span[1],
+      category: item.category,
+      fieldKey: item.fieldKey,
+      label: item.label,
+    }))
+    .sort((a, b) => a.start - b.start || b.end - a.end);
 }
 
 interface Props {
@@ -85,7 +55,12 @@ export default function NoteViewer({ rawText, extracted, activeKey, onSpanClick 
   const seenCategories = new Set<string>();
   let pos = 0;
 
-  for (const span of spans) {
+  for (let i = 0; i < spans.length; i++) {
+    const span = spans[i];
+    if (span.end <= pos || span.end <= span.start) {
+      continue;
+    }
+
     // Insert section divider on first occurrence of each category (in document order)
     if (!seenCategories.has(span.category)) {
       seenCategories.add(span.category);
@@ -98,31 +73,31 @@ export default function NoteViewer({ rawText, extracted, activeKey, onSpanClick 
       );
     }
 
+    const renderStart = Math.max(span.start, pos);
+
     // Plain text before this span
-    if (span.start > pos) {
-      parts.push(<span key={`text-${pos}`}>{rawText.slice(pos, span.start)}</span>);
+    if (renderStart > pos) {
+      parts.push(<span key={`text-${pos}`}>{rawText.slice(pos, renderStart)}</span>);
     }
 
-    // Highlighted span
-    if (span.end > span.start) {
-      const isActive = activeKey === span.fieldKey;
-      parts.push(
-        <mark
-          key={`mark-${span.start}`}
-          title={`${span.category}: ${span.label}`}
-          onClick={() => onSpanClick(span.fieldKey)}
-          className={[
-            "rounded px-0.5 border-b-2 cursor-pointer transition-all duration-150",
-            CAT_BG[span.category],
-            CAT_BORDER_B[span.category],
-            isActive ? `ring-2 ring-offset-0 ${CAT_RING[span.category]} font-semibold` : "",
-          ].join(" ")}
-        >
-          {rawText.slice(span.start, span.end)}
-        </mark>
-      );
-      pos = span.end;
-    }
+    // Highlighted span (clamped to pos so overlapping spans never rewind or duplicate text)
+    const isActive = activeKey === span.fieldKey;
+    parts.push(
+      <mark
+        key={`mark-${i}-${span.fieldKey}-${renderStart}`}
+        title={`${span.category}: ${span.label}`}
+        onClick={() => onSpanClick(span.fieldKey)}
+        className={[
+          "rounded px-0.5 border-b-2 cursor-pointer transition-all duration-150",
+          CAT_BG[span.category],
+          CAT_BORDER_B[span.category],
+          isActive ? `ring-2 ring-offset-0 ${CAT_RING[span.category]} font-semibold` : "",
+        ].join(" ")}
+      >
+        {rawText.slice(renderStart, span.end)}
+      </mark>
+    );
+    pos = span.end;
   }
 
   // Remaining text after last span

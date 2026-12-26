@@ -4,7 +4,7 @@ import zipfile
 import hashlib
 import html
 from flask import Blueprint, g, jsonify, send_file
-from models import ReviewEvent, Note, NoteRevision, Extraction, OperationalIssue
+from models import ReviewEvent, Note, NoteRevision, Extraction
 from utils.session import require_session
 
 bp = Blueprint("export", __name__)
@@ -130,11 +130,10 @@ def export_reviewed_bundle(event_id: str):
                 normalized_vitals.append({"vital_type": v_type, "value": val_str, "unit": unit_str})
 
     for v in normalized_vitals:
-        if isinstance(v, dict):
-            v_type = html.escape(str(v.get("vital_type") or v.get("type") or ""))
-            val = html.escape(str(v.get("value", "")))
-            unit = html.escape(str(v.get("unit", "")))
-            html_content += f"      <tr><td>{v_type}</td><td>{val}</td><td>{unit}</td></tr>\n"
+        v_type = html.escape(v["vital_type"])
+        val = html.escape(v["value"])
+        unit = html.escape(v["unit"])
+        html_content += f"      <tr><td>{v_type}</td><td>{val}</td><td>{unit}</td></tr>\n"
 
     raw_body = rev.raw_text if rev else (note.raw_text if note else "")
     escaped_body = html.escape(raw_body or "")
@@ -172,7 +171,6 @@ def export_reviewed_bundle(event_id: str):
             zf.writestr(fname, encoded)
             manifest[fname] = hashlib.sha256(encoded).hexdigest()
 
-        # Add manifest.json itself
         zf.writestr("manifest.json", json.dumps(manifest, indent=2).encode("utf-8"))
 
     zip_buffer.seek(0)

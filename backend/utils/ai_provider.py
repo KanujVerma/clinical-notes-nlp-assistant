@@ -49,6 +49,7 @@ def _call_anthropic(messages: list) -> str:
     response = client.messages.create(
         model=MODEL,
         max_tokens=MAX_TOKENS,
+        temperature=TEMPERATURE,
         system=SYSTEM_PROMPT,
         messages=messages,
     )
@@ -95,6 +96,10 @@ def explain(kind: str, value: str, context: dict) -> dict:
     except json.JSONDecodeError as exc:
         logger.error("JSON parse failed. Raw response: %r", raw)
         raise AIError(f"Invalid model response: could not parse JSON — {exc}") from exc
+
+    if not isinstance(parsed, dict):
+        logger.error("Schema validation failed. Expected JSON object, got %s. Raw: %r", type(parsed).__name__, raw)
+        raise AIError("Invalid model response: expected a JSON object")
 
     missing = REQUIRED_KEYS - parsed.keys()
     if missing:

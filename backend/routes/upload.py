@@ -1,15 +1,14 @@
 import json
 import os
-import tempfile
 import hashlib
 import pytesseract
 from flask import Blueprint, g, jsonify, request
 from config import Config
-from models import Note, Extraction, NoteRevision, OperationalIssue, SourceAsset, AcquisitionRun
-from utils.pdf import extract_text_from_image, extract_text_from_pdf
+from models import Note, Extraction, NoteRevision, SourceAsset, AcquisitionRun
+from utils.acquisition import acquire_document
 from utils.session import require_session
 from extractors.pipeline import run_pipeline
-from validation.checker import check_extraction
+from services.issue_persistence import persist_extraction_issues
 
 bp = Blueprint("upload", __name__)
 
@@ -21,7 +20,7 @@ STORAGE_ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 @bp.post("/api/upload")
 def upload():
     # Rule A42: Hosted sandbox restricts arbitrary upload
-    is_hosted = getattr(Config, "APP_MODE", "local") == "hosted_demo"
+    is_hosted = Config.APP_MODE == "hosted_demo"
     if is_hosted:
         return jsonify({
             "error": "Arbitrary file upload is disabled in public hosted sandbox mode. Use curated fixtures or demo seed.",
@@ -50,146 +49,51 @@ def upload():
     if not file_bytes:
         return jsonify({"error": "Empty file provided", "code": "FILE_EMPTY"}), 400
 
-    mime_type = f.mimetype or ("application/pdf" if ext == ".pdf" else "text/plain")
+    _image_mimes = {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".tiff": "image/tiff",
+        ".tif": "image/tiff",
+    }
+    mime_type = f.mimetype or ("application/pdf" if ext == ".pdf" else _image_mimes.get(ext, "text/plain"))
 
     source_asset = None
     acq_run = None
 
-    if ext == ".pdf":
-        is_mocked = hasattr(extract_text_from_pdf, "assert_called") or hasattr(extract_text_from_pdf, "_mock_return_value")
-        if is_mocked:
-            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
-                tmp.write(file_bytes)
-                tmp_path = tmp.name
-            try:
-                text, source, ocr_confidence = extract_text_from_pdf(tmp_path)
-            except ValueError as e:
-                return jsonify({"error": str(e), "code": "OCR_EMPTY"}), 400
-            except pytesseract.TesseractNotFoundError:
-                return jsonify({
-                    "error": "OCR engine not available. Install tesseract-ocr.",
-                    "code": "OCR_UNAVAILABLE",
-                }), 503
-            finally:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-            raw_sha256 = hashlib.sha256(file_bytes).hexdigest()
-            storage_dir = os.path.join(STORAGE_ROOT, raw_sha256[:2])
-            os.makedirs(storage_dir, exist_ok=True)
-            storage_path = os.path.join(storage_dir, f"{raw_sha256}.bin")
-            source_asset = SourceAsset(
-                workspace_id=sid,
-                sha256=raw_sha256,
-                storage_key=storage_path,
+    if ext == ".pdf" or ext in _IMAGE_EXTS:
+        default_name = "upload.pdf" if ext == ".pdf" else "upload.png"
+        try:
+            source_asset, acq_run, details = acquire_document(
+                file_bytes=file_bytes,
+                original_filename=f.filename or default_name,
                 mime_type=mime_type,
-                byte_size=len(file_bytes),
-                original_filename=os.path.basename(f.filename or "upload.pdf"),
-                acquisition_kind="upload",
-            )
-            acq_run = AcquisitionRun(
-                source_asset_id=source_asset.id,
-                engine="pymupdf",
-                status="completed",
-                canonical_text=text,
-            )
-        else:
-            try:
-                from utils.acquisition import acquire_document
-                source_asset, acq_run, details = acquire_document(
-                    file_bytes=file_bytes,
-                    original_filename=f.filename or "upload.pdf",
-                    mime_type=mime_type,
-                    workspace_id=sid,
-                    storage_root=STORAGE_ROOT,
-                )
-                text = details["canonical_text"]
-                pages = details.get("pages") or []
-                ocr_pages = [p for p in pages if p.get("acquisition_method") == "tesseract_ocr"]
-                if ocr_pages:
-                    source = "ocr" if len(ocr_pages) == len(pages) else "pdf"
-                    confs = [p["confidence"] for p in ocr_pages if p.get("confidence") is not None]
-                    ocr_confidence = (sum(confs) / len(confs)) if confs else None
-                else:
-                    source = "pdf"
-                    ocr_confidence = None
-            except pytesseract.TesseractNotFoundError:
-                return jsonify({
-                    "error": "OCR engine not available. Install tesseract-ocr.",
-                    "code": "OCR_UNAVAILABLE",
-                }), 503
-            except ValueError as e:
-                return jsonify({"error": str(e), "code": "OCR_EMPTY"}), 400
-            except Exception as e:
-                return jsonify({"error": str(e), "code": "ACQUISITION_ERROR"}), 400
-
-        if not text or not text.strip():
-            return jsonify({"error": "No text extracted from PDF", "code": "OCR_EMPTY"}), 400
-
-    elif ext in _IMAGE_EXTS:
-        is_mocked = hasattr(extract_text_from_image, "assert_called") or hasattr(extract_text_from_image, "_mock_return_value")
-        if is_mocked:
-            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
-                tmp.write(file_bytes)
-                tmp_path = tmp.name
-            try:
-                text, ocr_confidence = extract_text_from_image(tmp_path)
-                source = "ocr"
-            except ValueError as e:
-                return jsonify({"error": str(e), "code": "OCR_EMPTY"}), 400
-            except pytesseract.TesseractNotFoundError:
-                return jsonify({
-                    "error": "OCR engine not available. Install tesseract-ocr.",
-                    "code": "OCR_UNAVAILABLE",
-                }), 503
-            finally:
-                if os.path.exists(tmp_path):
-                    os.unlink(tmp_path)
-            raw_sha256 = hashlib.sha256(file_bytes).hexdigest()
-            storage_dir = os.path.join(STORAGE_ROOT, raw_sha256[:2])
-            os.makedirs(storage_dir, exist_ok=True)
-            storage_path = os.path.join(storage_dir, f"{raw_sha256}.bin")
-            source_asset = SourceAsset(
                 workspace_id=sid,
-                sha256=raw_sha256,
-                storage_key=storage_path,
-                mime_type=mime_type,
-                byte_size=len(file_bytes),
-                original_filename=os.path.basename(f.filename or "upload.png"),
-                acquisition_kind="upload",
+                storage_root=STORAGE_ROOT,
             )
-            acq_run = AcquisitionRun(
-                source_asset_id=source_asset.id,
-                engine="tesseract_ocr",
-                status="completed",
-                canonical_text=text,
-            )
-        else:
-            try:
-                from utils.acquisition import acquire_document
-                source_asset, acq_run, details = acquire_document(
-                    file_bytes=file_bytes,
-                    original_filename=f.filename or "upload.png",
-                    mime_type=mime_type,
-                    workspace_id=sid,
-                    storage_root=STORAGE_ROOT,
-                )
-                text = details["canonical_text"]
-                source = "ocr"
-                pages = details.get("pages") or []
-                confs = [p["confidence"] for p in pages if p.get("confidence") is not None]
+            text = details["canonical_text"]
+            pages = details.get("pages") or []
+            ocr_pages = [p for p in pages if p.get("acquisition_method") == "tesseract_ocr"]
+            if ocr_pages:
+                source = "ocr" if len(ocr_pages) == len(pages) else "pdf"
+                confs = [p["confidence"] for p in ocr_pages if p.get("confidence") is not None]
                 ocr_confidence = (sum(confs) / len(confs)) if confs else None
-            except pytesseract.TesseractNotFoundError:
-                return jsonify({
-                    "error": "OCR engine not available. Install tesseract-ocr.",
-                    "code": "OCR_UNAVAILABLE",
-                }), 503
-            except ValueError as e:
-                return jsonify({"error": str(e), "code": "OCR_EMPTY"}), 400
-            except Exception as e:
-                return jsonify({"error": str(e), "code": "ACQUISITION_ERROR"}), 400
+            else:
+                source = "pdf" if ext == ".pdf" else "ocr"
+                ocr_confidence = None
+        except pytesseract.TesseractNotFoundError:
+            return jsonify({
+                "error": "OCR engine not available. Install tesseract-ocr.",
+                "code": "OCR_UNAVAILABLE",
+            }), 503
+        except ValueError as e:
+            return jsonify({"error": str(e), "code": "OCR_EMPTY"}), 400
+        except Exception as e:
+            return jsonify({"error": str(e), "code": "ACQUISITION_ERROR"}), 400
 
         if not text or not text.strip():
-            return jsonify({"error": "OCR produced no readable text.", "code": "OCR_EMPTY"}), 400
+            msg = "No text extracted from PDF" if ext == ".pdf" else "OCR produced no readable text."
+            return jsonify({"error": msg, "code": "OCR_EMPTY"}), 400
     else:  # .txt
         try:
             text = file_bytes.decode("utf-8")
@@ -281,24 +185,15 @@ def upload():
 
     note.current_extraction_id = ext_row.public_id
 
-    # Run Independent Validation Checker
-    issues = check_extraction(rev, ext_row)
-    for iss in issues:
-        op_iss = OperationalIssue(
-            workspace_id=sid,
-            note_id=note.id,
-            source_revision_id=rev.id,
-            extraction_id=ext_row.public_id,
-            issue_code=iss.issue_code,
-            severity=iss.severity,
-            category=iss.category,
-            item_id=iss.item_id,
-            field_path=iss.field_path,
-            evidence_span_json=json.dumps(iss.evidence_span) if iss.evidence_span else None,
-            safe_explanation=iss.safe_explanation,
-            check_policy_version=iss.check_policy_version,
-        )
-        g.db.add(op_iss)
+    issues = persist_extraction_issues(
+        g.db,
+        workspace_id=sid,
+        note_id=note.id,
+        source_revision_id=rev.id,
+        extraction_id=ext_row.public_id,
+        rev=rev,
+        ext=ext_row,
+    )
 
     g.db.commit()
 

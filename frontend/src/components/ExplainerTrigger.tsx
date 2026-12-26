@@ -15,6 +15,7 @@ export default function ExplainerTrigger({ value, kind }: ExplainerTriggerProps)
   const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(false);
+  const aiRequestIdRef = useRef(0);
 
   const aiAvailable = useAiAvailable();
 
@@ -26,7 +27,6 @@ export default function ExplainerTrigger({ value, kind }: ExplainerTriggerProps)
   const [aiModal, setAiModal] = useState<{
     term: string;
     kind: 'medication' | 'abbreviation';
-    context?: object;
   } | null>(null);
   const [aiLoading, setAiLoading] = useState(false);
   const [aiExplanation, setAiExplanation] = useState<AiExplanation | undefined>(undefined);
@@ -57,6 +57,7 @@ export default function ExplainerTrigger({ value, kind }: ExplainerTriggerProps)
   };
 
   const handleRequestAi = (kind: 'medication' | 'abbreviation', termValue: string) => {
+    const reqId = ++aiRequestIdRef.current;
     setPopoverPos(null);                  // close popover
     setAiModal({ term: termValue, kind });
     setAiLoading(true);
@@ -65,12 +66,12 @@ export default function ExplainerTrigger({ value, kind }: ExplainerTriggerProps)
 
     api.aiExplain({ kind, value: termValue, context: undefined })
       .then(r => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || aiRequestIdRef.current !== reqId) return;
         setAiLoading(false);
         setAiExplanation(r.explanation);
       })
       .catch(e => {
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || aiRequestIdRef.current !== reqId) return;
         setAiLoading(false);
         setAiError(e instanceof Error ? e.message : 'Could not generate explanation.');
       });
@@ -107,6 +108,8 @@ export default function ExplainerTrigger({ value, kind }: ExplainerTriggerProps)
         <ExplainerPopover
           top={popoverPos.top}
           left={popoverPos.left}
+          value={value}
+          triggerRef={btnRef}
           medication={medEntry ?? undefined}
           abbreviations={abbrevEntries.length > 0 ? abbrevEntries : undefined}
           onClose={() => setPopoverPos(null)}
@@ -123,6 +126,7 @@ export default function ExplainerTrigger({ value, kind }: ExplainerTriggerProps)
           explanation={aiExplanation}
           error={aiError}
           onClose={() => {
+            aiRequestIdRef.current += 1;
             setAiModal(null);
             setAiLoading(false);
             setAiExplanation(undefined);

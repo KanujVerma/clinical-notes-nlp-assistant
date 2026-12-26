@@ -14,9 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from utils.db import get_engine, get_session
 from config import Config
-from models import Job, Note, NoteRevision, Extraction, SourceAsset, InferenceRun
+from models import Job, Note, NoteRevision, Extraction, InferenceRun
 from extractors.pipeline import run_pipeline
-from validation.checker import check_extraction
+from services.issue_persistence import persist_extraction_issues
 from evaluation.strict_evaluator import evaluate_corpus_strictly
 from evaluation.dataset import load_curated_corpus
 
@@ -126,8 +126,6 @@ def process_single_job(job: Job, session: Session) -> bool:
     claimed_lease_owner = job.lease_owner
     job_id = job.id
     try:
-        payload = json.loads(job.payload_json or "{}")
-
         if job.kind == "extraction":
             note_id = job.note_id
             note = session.query(Note).filter(Note.id == note_id).first()
@@ -157,25 +155,15 @@ def process_single_job(job: Job, session: Session) -> bool:
             session.add(ext)
             session.flush()
 
-            # Record operational issues for new extraction
-            from models import OperationalIssue
-            issues = check_extraction(rev, ext)
-            for iss in issues:
-                op_issue = OperationalIssue(
-                    workspace_id=job.workspace_id,
-                    note_id=note.id,
-                    source_revision_id=rev.id,
-                    extraction_id=ext.public_id,
-                    issue_code=iss.issue_code,
-                    severity=iss.severity,
-                    category=iss.category,
-                    item_id=iss.item_id,
-                    field_path=iss.field_path,
-                    evidence_span_json=json.dumps(iss.evidence_span) if iss.evidence_span else None,
-                    safe_explanation=iss.safe_explanation,
-                    check_policy_version=iss.check_policy_version,
-                )
-                session.add(op_issue)
+            persist_extraction_issues(
+                session,
+                workspace_id=job.workspace_id,
+                note_id=note.id,
+                source_revision_id=rev.id,
+                extraction_id=ext.public_id,
+                rev=rev,
+                ext=ext,
+            )
 
             # Re-extraction, even for identical source text, invalidates a
             # previously completed review. Reject races with source edits.

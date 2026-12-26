@@ -186,4 +186,24 @@ describe("DocumentSourceViewer", () => {
     expect(screen.getByTestId("missing-geometry-alert")).toBeInTheDocument();
     expect(screen.getByText(/Geometry unavailable/i)).toBeInTheDocument();
   });
+
+  it("does not evaluate activeItem geometry against another page after manual navigation", async () => {
+    render(
+      <DocumentSourceViewer
+        noteId={101}
+        rawText="Raw clinical text sample"
+        extracted={mockExtracted}
+        pages={mockPages}
+        activeKey="med.med_1.name"
+        onSpanClick={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText("Page 1 of 2")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("page-next-btn"));
+    expect(screen.getByText("Page 2 of 2")).toBeInTheDocument();
+    expect(screen.queryByTestId("source-disagreement-alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("missing-geometry-alert")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("ocr-consistent-unverified")).not.toBeInTheDocument();
+  });
 });

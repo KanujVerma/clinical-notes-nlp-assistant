@@ -1,4 +1,3 @@
-// frontend/e2e/hosted-mode.spec.ts
 import { test, expect } from "@playwright/test";
 
 const BASE = "http://localhost:5173";
@@ -51,28 +50,23 @@ test.describe("Hosted Demo Mode - Public Synthetic Sandbox Restrictions", () => 
   test("Hosted mode disables free-text paste and arbitrary file upload, showing scenario cards", async ({ page }) => {
     await page.goto(BASE);
 
-    // 1. Verify hosted mode banner
     await expect(page.getByText("Public Hosted Sandbox")).toBeVisible();
     await expect(
       page.getByText(/Live arbitrary file uploads and free-text NLP runs are disabled/i)
     ).toBeVisible();
 
-    // 2. Verify free-text textarea is disabled
     const textarea = page.getByPlaceholder(/Free-text input is restricted in hosted demo mode/i);
     await expect(textarea).toBeVisible();
     await expect(textarea).toBeDisabled();
 
-    // 3. Verify Extract Note button is disabled
     const extractBtn = page.getByRole("button", { name: /Extract & Review/i });
     await expect(extractBtn).toBeDisabled();
 
-    // 4. Verify showcase scenario cards are displayed
     await expect(page.getByText("Curated Showcase Scenarios (2)")).toBeVisible();
     await expect(page.getByText("Cardiology Polypharmacy & Drug Discrepancies")).toBeVisible();
     await expect(page.getByText("Severe Pediatric Sepsis with Tachycardia")).toBeVisible();
     await expect(page.getByText("2 canary flags")).toBeVisible();
 
-    // 5. Verify batch file dropzone is hidden / disabled
     await expect(page.getByText("Drop files here, or click to browse")).not.toBeVisible();
   });
 
@@ -177,11 +171,9 @@ test.describe("Hosted Demo Mode - Public Synthetic Sandbox Restrictions", () => 
     await expect(page.getByTestId("document-source-viewer")).toBeVisible();
     await expect(page.getByTestId("rotate-btn")).toBeVisible();
 
-    // Toggle to transcript mode
     await transcriptBtn.click();
     await expect(page.getByText("Prescribed Metformin 500 mg PO BID.")).toBeVisible();
 
-    // Toggle back
     await docBtn.click();
     await expect(page.getByTestId("document-source-viewer")).toBeVisible();
   });

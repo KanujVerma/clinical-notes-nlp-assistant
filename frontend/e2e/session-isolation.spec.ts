@@ -36,9 +36,8 @@ test.describe("session isolation", () => {
 
       // Session B: history should be empty (no notes from session A)
       await pageB.goto(`${PROD}/history`, { waitUntil: "networkidle" });
-      await expect(
-        pageB.getByText(/No notes yet/i).or(pageB.locator("table tbody tr").filter({ hasText: "" }))
-      ).toBeVisible({ timeout: 10_000 });
+      await expect(pageB.getByText(/No notes yet/i)).toBeVisible({ timeout: 10_000 });
+      await expect(pageB.locator("table tbody tr")).toHaveCount(0);
 
       // Session B: queue should also be empty
       await pageB.goto(`${PROD}/queue`, { waitUntil: "networkidle" });

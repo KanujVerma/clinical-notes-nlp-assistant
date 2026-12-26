@@ -1,8 +1,6 @@
-import pytest
 from evaluation.strict_evaluator import (
     compare_strict_medications,
     compare_strict_vitals,
-    compare_strict_instructions,
     calculate_metrics,
 )
 

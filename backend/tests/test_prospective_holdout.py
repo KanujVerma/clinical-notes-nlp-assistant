@@ -2,7 +2,6 @@
 import copy
 import hashlib
 import json
-from pathlib import Path
 
 from PIL import Image
 import pytest

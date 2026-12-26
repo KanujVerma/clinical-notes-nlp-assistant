@@ -22,7 +22,6 @@ from evaluation.vision_benchmark import load_gold_manifest  # noqa: E402
 from evaluation.local_vision_eval import parse_arms, run_evaluation  # noqa: E402
 
 _ALLOWED_ACQUISITION = {"pen_on_paper_photograph", "pen_on_paper_scan", "freehand_stylus"}
-_NO_FAKE_HANDWRITING = {"font_render", "cursive_font", "ai_generated", "synthetic_font", "digitally_typeset"}
 
 
 def validate_handwriting_manifest(path: Path) -> dict:
@@ -45,9 +44,7 @@ def validate_handwriting_manifest(path: Path) -> dict:
         raise ValueError("EMPTY_HANDWRITING_CASES")
 
     images, checked = load_gold_manifest(path)
-    by_id = {c["id"]: c for c in cases}
     for case in cases:
-        ident = case.get("id")
         if case.get("source_type") != "handwritten":
             raise ValueError("FALSE_HANDWRITING_SOURCE_TYPE")
         provenance = case.get("human_provenance")
@@ -62,7 +59,6 @@ def validate_handwriting_manifest(path: Path) -> dict:
             raise ValueError("HANDWRITING_INDEPENDENT_REVIEW_REQUIRED")
         if (method not in _ALLOWED_ACQUISITION or
                 provenance.get("generation_method") != "freehand" or
-                provenance.get("generation_method") in _NO_FAKE_HANDWRITING or
                 provenance.get("genuine_handwriting_attested") is not True):
             raise ValueError("FONTS_OR_AI_NOT_HANDWRITING")
         if (not isinstance(annotators, list) or len(annotators) < 2 or
@@ -85,8 +81,6 @@ def validate_handwriting_manifest(path: Path) -> dict:
                 any(not isinstance(token, str) or token not in gold
                     for token in case["critical_tokens"])):
             raise ValueError("HANDWRITING_GOLD_INCOMPLETE")
-        if ident not in by_id:
-            raise ValueError("HANDWRITING_CASE_MISMATCH")
 
     return {
         "status": "attested_handwriting_intake_valid",

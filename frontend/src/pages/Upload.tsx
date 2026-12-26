@@ -88,8 +88,8 @@ export default function Upload() {
     try {
       const { note_id } = await api.createNote(text);
       navigate(`/review/${note_id}`);
-    } catch (e: any) {
-      setTextError(e.message);
+    } catch (e: unknown) {
+      setTextError(e instanceof Error ? e.message : "Failed to submit note.");
     } finally {
       setTextLoading(false);
     }
@@ -109,8 +109,8 @@ export default function Upload() {
       if (result.loaded > 0) {
         setTimeout(() => navigate("/queue"), 1200);
       }
-    } catch (e: any) {
-      setTextError(e.message);
+    } catch (e: unknown) {
+      setTextError(e instanceof Error ? e.message : "Failed to seed demo data.");
     } finally {
       setTextLoading(false);
     }
@@ -169,8 +169,8 @@ export default function Upload() {
           firstSuccessId = result.note_id;
           firstSuccessResult = result;
         }
-      } catch (e: any) {
-        updateFileStatus(idx, { phase: "error", message: e.message ?? "Upload failed" });
+      } catch (e: unknown) {
+        updateFileStatus(idx, { phase: "error", message: e instanceof Error ? e.message : "Upload failed" });
         failCount++;
       }
     }

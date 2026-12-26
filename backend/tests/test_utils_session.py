@@ -1,14 +1,3 @@
-import sys, os, pytest
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-
-from app import create_app
-
-@pytest.fixture
-def client(tmp_path):
-    app = create_app({"TESTING": True, "DATABASE_URL": "sqlite:///" + str(tmp_path / "test.db")})
-    with app.test_client() as c:
-        yield c
-
 def test_missing_session_header_on_scoped_route_returns_400(client):
     resp = client.post("/api/notes", json={"text": "BP: 120/80."})
     assert resp.status_code == 400

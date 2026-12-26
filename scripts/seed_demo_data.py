@@ -13,9 +13,10 @@ from routes.seed import seed_notes
 from config import Config
 
 if __name__ == "__main__":
-    engine = get_engine(Config.DB_PATH)
+    engine = get_engine(Config.DATABASE_URL)
     init_db(engine)
     session = get_session(engine)
-    result = seed_notes(session)
+    session_id = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("SEED_SESSION_ID", "demo-session")
+    result = seed_notes(session, session_id)
     session.close()
     print(f"Seeded: {result['loaded']} loaded, {result['skipped']} already existed.")

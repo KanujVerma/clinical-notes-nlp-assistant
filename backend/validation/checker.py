@@ -17,6 +17,38 @@ class ValidationIssue(BaseModel):
     check_policy_version: str = "1.0.0"
 
 
+def _get_field(obj: Any, key: str, default: Any = None) -> Any:
+    val = getattr(obj, key, None)
+    if val is None and isinstance(obj, dict):
+        return obj.get(key, default)
+    return default if val is None else val
+
+
+def _normalize_records(raw: Any, key_name: str, val_key: str) -> List[Dict[str, Any]]:
+    records: List[Dict[str, Any]] = []
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(v, dict):
+                records.append({key_name: k, **v})
+            else:
+                records.append({key_name: k, val_key: str(v)})
+    elif isinstance(raw, list):
+        for item in raw:
+            if isinstance(item, dict):
+                records.append(item)
+            else:
+                records.append({key_name: "unknown", val_key: str(item)})
+    return records
+
+
+def _enclosing_line(raw_text: str, start: int, end: int) -> str:
+    line_start = raw_text.rfind("\n", 0, start)
+    line_start = 0 if line_start == -1 else line_start + 1
+    line_end = raw_text.find("\n", end)
+    line_end = len(raw_text) if line_end == -1 else line_end
+    return raw_text[line_start:line_end]
+
+
 def check_extraction(
     source_revision: Any,  # NoteRevision or dict
     extraction: Any,       # Extraction or dict
@@ -26,15 +58,8 @@ def check_extraction(
     Does NOT call the extractor itself."""
     issues: List[ValidationIssue] = []
 
-    # 1. Resolve raw text and hash
-    raw_text = getattr(source_revision, "raw_text", None)
-    if raw_text is None and isinstance(source_revision, dict):
-        raw_text = source_revision.get("raw_text", "")
-    raw_text = raw_text or ""
-
-    expected_hash = getattr(source_revision, "sha256", None)
-    if expected_hash is None and isinstance(source_revision, dict):
-        expected_hash = source_revision.get("sha256")
+    raw_text = _get_field(source_revision, "raw_text", "") or ""
+    expected_hash = _get_field(source_revision, "sha256")
     actual_hash = hashlib.sha256(raw_text.encode("utf-8")).hexdigest()
 
     # Rule A05: Hash mismatch / integrity
@@ -49,15 +74,9 @@ def check_extraction(
 
     # Bind the extraction record to the *same* exact source revision and
     # hash. Matching only a text quote is not sufficient source provenance.
-    revision_id = getattr(source_revision, "id", None)
-    if revision_id is None and isinstance(source_revision, dict):
-        revision_id = source_revision.get("id")
-    extraction_revision_id = getattr(extraction, "source_revision_id", None)
-    if extraction_revision_id is None and isinstance(extraction, dict):
-        extraction_revision_id = extraction.get("source_revision_id")
-    extraction_hash = getattr(extraction, "source_text_hash", None)
-    if extraction_hash is None and isinstance(extraction, dict):
-        extraction_hash = extraction.get("source_text_hash")
+    revision_id = _get_field(source_revision, "id")
+    extraction_revision_id = _get_field(extraction, "source_revision_id")
+    extraction_hash = _get_field(extraction, "source_text_hash")
     if revision_id and extraction_revision_id and revision_id != extraction_revision_id:
         issues.append(ValidationIssue(
             issue_code="SOURCE_BINDING_MISMATCH",
@@ -75,10 +94,9 @@ def check_extraction(
             check_policy_version=policy_version,
         ))
 
-    # 2. Parse extraction data
-    extracted_data = getattr(extraction, "extracted_json", None)
+    extracted_data = _get_field(extraction, "extracted_json")
     if extracted_data is None and isinstance(extraction, dict):
-        extracted_data = extraction.get("extracted_json") or extraction.get("structured_data")
+        extracted_data = extraction.get("structured_data")
 
     if isinstance(extracted_data, str):
         import json
@@ -103,35 +121,8 @@ def check_extraction(
     instructions_raw = data.get("instructions") or []
     metadata = data.get("metadata") or {}
 
-    # Normalize vitals to list of dicts
-    vitals = []
-    if isinstance(vitals_raw, dict):
-        for k, v in vitals_raw.items():
-            if isinstance(v, dict):
-                vitals.append({"vital_type": k, **v})
-            else:
-                vitals.append({"vital_type": k, "value": str(v)})
-    elif isinstance(vitals_raw, list):
-        for item in vitals_raw:
-            if isinstance(item, dict):
-                vitals.append(item)
-            else:
-                vitals.append({"vital_type": "unknown", "value": str(item)})
-
-    # Normalize instructions to list of dicts
-    instructions = []
-    if isinstance(instructions_raw, dict):
-        for k, v in instructions_raw.items():
-            if isinstance(v, dict):
-                instructions.append({"category": k, **v})
-            else:
-                instructions.append({"category": k, "text": str(v)})
-    elif isinstance(instructions_raw, list):
-        for item in instructions_raw:
-            if isinstance(item, dict):
-                instructions.append(item)
-            else:
-                instructions.append({"category": "unknown", "text": str(item)})
+    vitals = _normalize_records(vitals_raw, "vital_type", "value")
+    instructions = _normalize_records(instructions_raw, "category", "text")
 
     # 3. Evidence Spans & Exact Quotes (Rule A08)
     def verify_evidence(ev_or_item: Any, item_id: str, field_path: str):
@@ -204,7 +195,6 @@ def check_extraction(
         name = (med.get("name") or "").strip().lower()
         dose = med.get("dose")
         route = med.get("route")
-        freq = med.get("frequency")
         action = (med.get("action") or "unspecified").lower()
         verify_evidence(med.get("evidence") or med, m_id, f"medications.{name}.evidence")
 
@@ -217,20 +207,12 @@ def check_extraction(
         ev = med.get("evidence")
         if isinstance(ev, dict) and "start" in ev and "end" in ev:
             s, e = ev["start"], ev["end"]
-            if 0 <= s < e <= len(raw_text):
-                line_start = raw_text.rfind("\n", 0, s)
-                line_start = 0 if line_start == -1 else line_start + 1
-                line_end = raw_text.find("\n", e)
-                line_end = len(raw_text) if line_end == -1 else line_end
-                med_context = raw_text[line_start:line_end]
+            if type(s) is int and type(e) is int and 0 <= s < e <= len(raw_text):
+                med_context = _enclosing_line(raw_text, s, e)
         elif name:
             n_idx = raw_text.lower().find(name)
             if n_idx != -1:
-                line_start = raw_text.rfind("\n", 0, n_idx)
-                line_start = 0 if line_start == -1 else line_start + 1
-                line_end = raw_text.find("\n", n_idx)
-                line_end = len(raw_text) if line_end == -1 else line_end
-                med_context = raw_text[line_start:line_end]
+                med_context = _enclosing_line(raw_text, n_idx, n_idx)
 
         dose_str = str(dose) if dose else ""
         source_naked_dec = re.search(r'(?<!\d)\.\d+\s*(?:mg|mcg|g|ml|tab|units?)?', med_context)
@@ -275,7 +257,6 @@ def check_extraction(
 
         # Conflicting or negated action (Rule A10)
         if action in ("negated", "hold", "held", "stop", "stopped", "discontinue", "discontinued"):
-            # Check if text context near medication mentions hold or stop
             issues.append(ValidationIssue(
                 issue_code="A10_NON_ACTIVE_MEDICATION",
                 severity="warning",
@@ -302,7 +283,12 @@ def check_extraction(
                 ))
 
     # Attribute borrowing check: check if two medications appear in the same sentence (Rule A09)
-    sentences = re.split(r'[.\n]+', raw_text)
+    abbrev_guard = r'(?<!\bdr)(?<!\bmr)(?<!\bms)(?<!\bmrs)(?<!\bvs)(?<!\bp\.o)(?<!\bq\.d)(?<!\bb\.i\.d)(?<!\bt\.i\.d)(?<!\bq\.i\.d)'
+    sentences = re.split(
+        r'\n+|' + abbrev_guard + r'(?<!\d)\.(?!\d)(?!\w\.)',
+        raw_text,
+        flags=re.IGNORECASE,
+    )
     for sent in sentences:
         found_meds = [m for m in med_names.keys() if m in sent.lower()]
         if len(found_meds) >= 2:
@@ -361,8 +347,6 @@ def check_extraction(
 
     # 6. Inspect Instructions (Rule A04, A12)
     for inst in instructions:
-        if not isinstance(inst, dict):
-            continue
         i_id = inst.get("id") or str(uuid.uuid4())
         cat = inst.get("category") or "unknown"
         txt = inst.get("text") or inst.get("value") or ""
@@ -385,9 +369,6 @@ def check_extraction(
         for k, v in metadata.items():
             if isinstance(v, dict):
                 ev = v.get("evidence") or v
-                val = v.get("value")
                 verify_evidence(ev, f"meta_{k}", f"metadata.{k}")
-            elif isinstance(v, str):
-                pass
 
     return issues
