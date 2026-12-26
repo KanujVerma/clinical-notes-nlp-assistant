@@ -16,6 +16,7 @@ export default function Queue() {
 
   useEffect(() => {
     setLoading(true);
+    setError(null);
     api
       .getQueue()
       .then((data) => {

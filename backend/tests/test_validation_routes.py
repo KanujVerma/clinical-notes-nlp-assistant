@@ -1,20 +1,7 @@
 import json
 import zipfile
 import io
-import pytest
-from app import create_app
-
-
-@pytest.fixture
-def client(tmp_path):
-    db_path = tmp_path / "test_routes.db"
-    test_config = {
-        "TESTING": True,
-        "DATABASE_URL": f"sqlite:///{db_path}",
-    }
-    app = create_app(test_config)
-    with app.test_client() as c:
-        yield c
+from conftest import explicit_accepts
 
 
 def test_health_live_and_ready(client):
@@ -70,14 +57,7 @@ def test_note_lifecycle_revisions_and_review_export(client):
     # Accept the actual extracted fields/medication occurrences. A fabricated
     # "med_lisinopril" ID does not demonstrate a valid item decision.
     extracted = note_data["extracted_json"]
-    decisions = {}
-    for cat in ("vitals", "instructions", "metadata"):
-        for field, value in (extracted.get(cat) or {}).items():
-            if value is not None:
-                decisions[f"{cat}.{field}"] = {"decision": "accept"}
-    for idx, med in enumerate(extracted.get("medications") or []):
-        mid = med.get("id") or med.get("source_occurrence_id") or f"med_{idx}"
-        decisions[f"med.{mid}"] = {"decision": "accept"}
+    decisions = explicit_accepts(extracted)
 
     review_payload = {
         "note_id": note_id,

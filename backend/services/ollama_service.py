@@ -1,17 +1,12 @@
 import os
 import json
 import urllib.request
-import urllib.error
-import hashlib
 from collections import defaultdict
 from urllib.parse import urlsplit
 from typing import Dict, Any, Optional, List
-from schemas.extracted_entities import StructuredExtraction
-from models import OperationalIssue, InferenceRun
 
 
 OLLAMA_BASE_URL = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")
-DEFAULT_OCR_MODEL = os.environ.get("OLLAMA_OCR_MODEL", "glm-ocr:q8_0")
 DEFAULT_VL_MODEL = os.environ.get("OLLAMA_VL_MODEL", "qwen3-vl:4b")
 
 

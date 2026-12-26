@@ -1,6 +1,24 @@
 import { useState, useEffect, useRef } from "react";
 import { api, type AiAdapter } from "../api/client";
 
+interface AiDiscrepancy {
+  type?: string;
+  medication?: string;
+  detail?: string;
+}
+
+interface OperationalIssueItem {
+  id: string;
+  note_id: number;
+  source_revision_id?: string | null;
+  extraction_id?: string | null;
+  issue_code: string;
+  severity: string;
+  category?: string;
+  safe_explanation: string;
+  status: string;
+}
+
 export default function OperationalIssuesDrawer({
   noteId,
   revisionId,
@@ -19,9 +37,10 @@ export default function OperationalIssuesDrawer({
   onIssuesUpdated?: (openBlockersCount: number) => void;
 }) {
   const [isHosted, setIsHosted] = useState(false);
-  const [issues, setIssues] = useState<any[]>([]);
+  const [issues, setIssues] = useState<OperationalIssueItem[]>([]);
+  const [issuesError, setIssuesError] = useState<string | null>(null);
   const [loadingIssues, setLoadingIssues] = useState(false);
-  const [aiDiscrepancies, setAiDiscrepancies] = useState<any[]>([]);
+  const [aiDiscrepancies, setAiDiscrepancies] = useState<AiDiscrepancy[]>([]);
   const [loadingAi, setLoadingAi] = useState(false);
   const [aiAdapter, setAiAdapter] = useState<AiAdapter>("text");
   const [aiJobId, setAiJobId] = useState<string | null>(null);
@@ -32,6 +51,7 @@ export default function OperationalIssuesDrawer({
   const selectedIssueRef = useRef<HTMLDivElement | null>(null);
   const currentBindingRef = useRef({ noteId, revisionId, extractionId });
   currentBindingRef.current = { noteId, revisionId, extractionId };
+  const loadIssuesReqIdRef = useRef(0);
 
   useEffect(() => {
     api.getCapabilities().then((caps) => setIsHosted(caps.mode === "hosted_demo"))
@@ -56,21 +76,38 @@ export default function OperationalIssuesDrawer({
   }, [isOpen, focusedIssueId, issues]);
 
   async function loadIssues() {
+    const reqId = ++loadIssuesReqIdRef.current;
+    const expected = { noteId, revisionId, extractionId };
+    const isCurrent = () => {
+      const current = currentBindingRef.current;
+      return (
+        loadIssuesReqIdRef.current === reqId &&
+        current.noteId === expected.noteId &&
+        current.revisionId === expected.revisionId &&
+        current.extractionId === expected.extractionId
+      );
+    };
     try {
       setLoadingIssues(true);
-      const data = await api.getIssues({ note_id: noteId });
-      const currentIssues = (data || []).filter((i: any) => {
-        if (revisionId && i.source_revision_id && i.source_revision_id !== revisionId) return false;
-        if (extractionId && i.extraction_id && i.extraction_id !== extractionId) return false;
+      setIssuesError(null);
+      const data = await api.getIssues({ note_id: expected.noteId });
+      if (!isCurrent()) return;
+      const currentIssues = (data as OperationalIssueItem[] || []).filter((i) => {
+        if (expected.revisionId && i.source_revision_id && i.source_revision_id !== expected.revisionId) return false;
+        if (expected.extractionId && i.extraction_id && i.extraction_id !== expected.extractionId) return false;
         return true;
       });
       setIssues(currentIssues);
-      const blockers = currentIssues.filter((i: any) => i.severity === "critical_blocker" && i.status === "open").length;
+      const blockers = currentIssues.filter((i) => i.severity === "critical_blocker" && i.status === "open").length;
       if (onIssuesUpdated) onIssuesUpdated(blockers);
-    } catch {
-      // silently ignore
+    } catch (err: unknown) {
+      if (!isCurrent()) return;
+      setIssues([]);
+      setIssuesError(err instanceof Error ? err.message : "Failed to load operational issues.");
     } finally {
-      setLoadingIssues(false);
+      if (isCurrent()) {
+        setLoadingIssues(false);
+      }
     }
   }
 
@@ -78,8 +115,8 @@ export default function OperationalIssuesDrawer({
     try {
       await api.updateIssueDisposition(issueId, disposition, "Reviewer acknowledged in workspace");
       await loadIssues();
-    } catch (err: any) {
-      alert(`Error updating issue: ${err.message}`);
+    } catch (err: unknown) {
+      alert(`Error updating issue: ${err instanceof Error ? err.message : "Unknown error"}`);
     }
   }
 
@@ -219,7 +256,11 @@ export default function OperationalIssuesDrawer({
           <h4 className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 mb-2">
             Validation Canaries & Checks
           </h4>
-          {displayIssues.length === 0 ? (
+          {issuesError ? (
+            <p role="alert" className="rounded-lg border border-rose-800/80 bg-rose-950/30 p-3 text-xs text-rose-300">
+              {issuesError}
+            </p>
+          ) : displayIssues.length === 0 ? (
             <div className="rounded-lg border border-slate-800 bg-slate-950/40 p-4 text-center text-xs text-slate-500">
               No open issues detected for this revision.
             </div>

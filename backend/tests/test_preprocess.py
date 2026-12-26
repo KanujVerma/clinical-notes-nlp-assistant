@@ -17,6 +17,7 @@ def test_offset_map_is_list_of_tuples():
     raw = "Hello   world"
     result = preprocess(raw)
     assert isinstance(result.offset_map, list)
+    assert len(result.offset_map) == len(result.clean_text)
     assert all(isinstance(t, tuple) and len(t) == 2 for t in result.offset_map)
 
 def test_remap_span_returns_raw_offset():

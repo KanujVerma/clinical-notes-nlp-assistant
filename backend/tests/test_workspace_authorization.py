@@ -1,22 +1,8 @@
 import datetime
 import pytest
-from app import create_app
-from models import Workspace, Note, Extraction
+from models import Workspace
 from utils.db import get_session
 from config import Config
-
-
-@pytest.fixture
-def app(tmp_path):
-    return create_app({
-        "TESTING": True,
-        "DATABASE_URL": f"sqlite:///{tmp_path / 'auth_test.db'}",
-    })
-
-
-@pytest.fixture
-def client(app):
-    return app.test_client()
 
 
 def test_workspace_capability_token_flow_and_verification(client):
@@ -82,7 +68,7 @@ def test_cross_workspace_isolation_reads_writes_exports_reset_metrics(client):
     h2 = {"X-Workspace-ID": w2_id, "X-Workspace-Token": w2_token}
 
     # Workspace 1 creates a note
-    note_res = client.post(h1["X-Workspace-ID"] and "/api/notes", headers=h1, json={"text": "Patient on Metformin 500 mg."})
+    note_res = client.post("/api/notes", headers=h1, json={"text": "Patient on Metformin 500 mg."})
     assert note_res.status_code == 201
     note1 = note_res.json
     n1_id = note1["note_id"]
@@ -191,7 +177,6 @@ def test_hosted_requires_hosted_workspace_mode_and_rejects_arbitrary_edits(clien
 
 def test_hosted_workspace_creation_quota_and_expired_cleanup(client, monkeypatch):
     monkeypatch.setattr(Config, "APP_MODE", "hosted_demo")
-    from routes.workspaces import MAX_HOSTED_WORKSPACES
     monkeypatch.setattr("routes.workspaces.MAX_HOSTED_WORKSPACES", 3)
 
     # Create 3 hosted workspaces
@@ -349,7 +334,6 @@ def test_hosted_seed_rejects_stale_precomputed_source_hash(app, tmp_path, monkey
         }
     })
 
-    from routes.seed import seed_notes
     with get_session(app.config["ENGINE"]) as session:
         with pytest.raises(ValueError, match="integrity verification"):
             seed_notes(session, "synthetic-test-workspace")

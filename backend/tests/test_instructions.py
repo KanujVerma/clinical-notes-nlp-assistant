@@ -51,7 +51,7 @@ def test_fallback_path_return():
 
 def test_returns_dict():
     result = extract_instructions("No instructions here.", [])
-    assert isinstance(result, dict)
+    assert result == {}
 
 
 # Plan sub-classification tests
@@ -75,6 +75,7 @@ def test_plan_subclassification_return_precautions():
 def test_plan_not_mapped_wholesale():
     sections = detect_sections(PLAN_SECTION_NOTE)
     result = extract_instructions(PLAN_SECTION_NOTE, sections)
+    assert "discharge_instructions" in result or "follow_up" in result or "return_precautions" in result
     if "discharge_instructions" in result:
         assert len(result["discharge_instructions"]["value"]) < len(PLAN_SECTION_NOTE)
 
@@ -109,9 +110,9 @@ Follow up with your doctor in 2 weeks.
 See your PCP for medication review.
 """
     result = extract_instructions(note, [])
-    if "return_precautions" in result:
-        val = result["return_precautions"]["value"].lower()
-        assert "follow up" not in val or "chest" in val
+    assert "return_precautions" in result
+    val = result["return_precautions"]["value"].lower()
+    assert "chest" in val and "follow up" not in val
 
 SEMICOLON_NOTE = "Take medications as prescribed; follow up in 2 weeks; return to ER for chest pain."
 

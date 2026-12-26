@@ -3,26 +3,26 @@
 All model inference occurs in the separate Python worker; a Flask request
 cannot run Ollama or silently fall back to a non-image model for vision tasks.
 """
-import hashlib
 import json
+import logging
 
 from flask import Blueprint, g, jsonify, request
-from sqlalchemy.exc import IntegrityError
 
 from config import Config
 from models import InferenceRun, Job, Note, NoteRevision
 from services.inference_pipeline import (
     InferenceBindingError, SUPPORTED_ADAPTERS, check_binding, model_for,
 )
+from utils.job_idempotency import (
+    commit_job_with_idempotency,
+    find_job_by_idempotency_key,
+    hash_job_request,
+    is_valid_idempotency_key,
+)
 from utils.session import require_session
 
 bp = Blueprint("ai_candidates", __name__)
-
-
-def _create_hash(data):
-    return hashlib.sha256(
-        json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
+logger = logging.getLogger(__name__)
 
 
 @bp.post("/api/notes/<int:note_id>/ai-candidates")
@@ -51,11 +51,7 @@ def generate_ai_candidates(note_id: int):
             "error": "A supported adapter and exact source/extraction IDs are required",
             "code": "INFERENCE_BINDING_REQUIRED",
         }), 422
-    if idempotency_key is not None and (
-        not isinstance(idempotency_key, str) or
-        not (1 <= len(idempotency_key) <= 128) or
-        not idempotency_key.strip()
-    ):
+    if not is_valid_idempotency_key(idempotency_key):
         return jsonify({"error": "Invalid idempotency key", "code": "INVALID_IDEMPOTENCY_KEY"}), 422
 
     model_name = model_for(adapter)
@@ -79,7 +75,7 @@ def generate_ai_candidates(note_id: int):
         "source_hash": revision.sha256,
         "model": model_name,
     }
-    request_hash = _create_hash({
+    request_hash = hash_job_request({
         "workspace_id": workspace_id, "note_id": note_id, "payload": payload,
     })
 
@@ -92,13 +88,9 @@ def generate_ai_candidates(note_id: int):
             "adapter": adapter, "source_revision_id": source_revision_id,
         }), 200
 
-    if idempotency_key:
-        existing = g.db.query(Job).filter(
-            Job.workspace_id == workspace_id,
-            Job.idempotency_key == idempotency_key,
-        ).first()
-        if existing:
-            return replay_or_conflict(existing)
+    existing = find_job_by_idempotency_key(g.db, workspace_id, idempotency_key)
+    if existing:
+        return replay_or_conflict(existing)
 
     # The exact identical idempotent replay is valid even when a human
     # subsequently edited the source. Only *new* work must bind to the current
@@ -136,19 +128,9 @@ def generate_ai_candidates(note_id: int):
         request_hash=request_hash,
         payload_json=json.dumps(payload, sort_keys=True),
     )
-    g.db.add(job)
-    try:
-        g.db.commit()
-    except IntegrityError:
-        g.db.rollback()
-        if idempotency_key:
-            existing = g.db.query(Job).filter(
-                Job.workspace_id == workspace_id,
-                Job.idempotency_key == idempotency_key,
-            ).first()
-            if existing:
-                return replay_or_conflict(existing)
-        raise
+    replay = commit_job_with_idempotency(g.db, workspace_id, job, idempotency_key, replay_or_conflict)
+    if replay is not None:
+        return replay
 
     return jsonify({
         "job_id": job.id,
@@ -177,11 +159,14 @@ def get_ai_candidates(note_id: int):
     def to_response(run):
         try:
             alignment = json.loads(run.alignment_results_json or "{}")
-        except (TypeError, ValueError):
+        except (TypeError, ValueError) as exc:
+            logger.warning("Failed to parse alignment_results_json for inference run %s: %s", run.id, exc)
             alignment = {}
         bound_extraction = alignment.get("extraction_id") if isinstance(alignment, dict) else None
         is_current = (
-            run.source_revision_id == note.current_source_revision_id
+            run.source_revision_id is not None
+            and bound_extraction is not None
+            and run.source_revision_id == note.current_source_revision_id
             and bound_extraction == note.current_extraction_id
         )
         return {

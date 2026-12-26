@@ -3,7 +3,6 @@
 These use only disposable SQLite files, never a real account database.
 """
 import datetime
-import json
 import sqlite3
 
 import pytest
@@ -90,6 +89,91 @@ def test_legacy_backfill_preserves_payloads_and_does_not_certify_review(tmp_path
     with get_session(engine) as session:
         from models import NoteRevision
         assert session.query(NoteRevision).filter_by(note_id=7).count() == 1
+
+
+def test_migration_004_backfills_older_legacy_extractions_from_003(tmp_path):
+    from alembic import command
+    from alembic.config import Config as AlembicConfig
+    from alembic.runtime.migration import MigrationContext
+    from models import Note, Extraction
+
+    dbfile = tmp_path / "legacy_003.db"
+    connection = sqlite3.connect(dbfile)
+    connection.executescript("""
+        CREATE TABLE notes (
+            id INTEGER PRIMARY KEY, raw_text TEXT NOT NULL, source TEXT NOT NULL,
+            session_id TEXT, created_at TEXT, filename TEXT, ocr_confidence REAL
+        );
+        CREATE TABLE extractions (
+            id INTEGER PRIMARY KEY, note_id INTEGER NOT NULL,
+            extracted_json TEXT NOT NULL, pipeline_version TEXT NOT NULL,
+            extracted_at TEXT
+        );
+        CREATE TABLE validations (
+            id INTEGER PRIMARY KEY, note_id INTEGER NOT NULL,
+            validated_json TEXT NOT NULL, status TEXT NOT NULL,
+            review_duration_ms INTEGER, correction_count INTEGER,
+            validated_at TEXT
+        );
+        INSERT INTO notes VALUES (7, 'BP 120/80', 'paste', 'old-session',
+          '2026-01-01 09:00:00', 'synthetic.txt', NULL);
+        INSERT INTO extractions VALUES (12, 7,
+          '{"vitals":{"blood_pressure":{"value":"118/78"}}}',
+          'older-rules', '2026-01-01 08:59:00');
+        INSERT INTO extractions VALUES (13, 7,
+          '{"vitals":{"blood_pressure":{"value":"120/80"}}}',
+          'old-rules', '2026-01-01 09:01:00');
+    """)
+    connection.commit()
+    connection.close()
+
+    engine = get_engine(f"sqlite:///{dbfile}")
+    cfg = AlembicConfig("backend/alembic.ini")
+    with engine.connect() as conn:
+        cfg.attributes["connection"] = conn
+        command.upgrade(cfg, "003_job_idempotency")
+        assert MigrationContext.configure(conn).get_current_revision() == "003_job_idempotency"
+
+    # Simulate database state at revision 003: migration 002 only marked the latest
+    # legacy extraction, leaving older extraction 12 marked 'completed' with NULL workspace_id.
+    with get_session(engine) as session:
+        note = session.query(Note).filter_by(id=7).one()
+        older = session.query(Extraction).filter_by(id=12).one()
+        latest = session.query(Extraction).filter_by(id=13).one()
+        assert older.status == "completed"
+        assert older.workspace_id is None
+        assert latest.status == "legacy_unverified"
+        assert latest.workspace_id == "old-session"
+
+        # Add a post-002 revision-bound extraction that migration 004 must leave untouched.
+        session.add(Extraction(
+            id=14,
+            note_id=7,
+            workspace_id="old-session",
+            source_revision_id=note.current_source_revision_id,
+            extracted_json='{"vitals":{"blood_pressure":{"value":"122/80"}}}',
+            pipeline_version="v2",
+            status="completed",
+        ))
+        session.commit()
+
+    init_db(engine)
+    with get_session(engine) as session:
+        older = session.query(Extraction).filter_by(id=12).one()
+        latest = session.query(Extraction).filter_by(id=13).one()
+        current = session.query(Extraction).filter_by(id=14).one()
+        assert older.status == "legacy_unverified"
+        assert older.workspace_id == "old-session"
+        assert latest.status == "legacy_unverified"
+        assert latest.workspace_id == "old-session"
+        assert current.status == "completed"
+        assert current.workspace_id == "old-session"
+
+    # Re-running init_db at head is a no-op.
+    init_db(engine)
+    with get_session(engine) as session:
+        assert session.query(Extraction).filter_by(id=12).one().status == "legacy_unverified"
+        assert session.query(Extraction).filter_by(id=14).one().status == "completed"
 
 
 def test_job_key_is_unique_in_database_and_body_changes_conflict(tmp_path):

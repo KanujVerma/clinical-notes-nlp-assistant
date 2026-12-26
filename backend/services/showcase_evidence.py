@@ -7,7 +7,6 @@ This service never invokes Ollama, paid APIs, DB writes or untrusted paths.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -153,8 +152,10 @@ def verified_tesseract_baseline(path: Path = BASELINE_FILE) -> dict:
     }
 
 
-def counts_safe_rate(numerator: int, denominator: int) -> float | None:
-    return numerator / denominator if denominator else None
+def counts_safe_rate(numerator: int | None, denominator: int | None) -> float | None:
+    if numerator is None or denominator is None or denominator == 0:
+        return None
+    return numerator / denominator
 
 
 def verified_recorded_ai(
@@ -235,12 +236,6 @@ def verified_recorded_ai(
     }
 
 
-def _rate(numerator: int | None, denominator: int | None) -> float | None:
-    if numerator is None or denominator is None or denominator == 0:
-        return None
-    return numerator / denominator
-
-
 def _f1(tp: int, fp: int, fn: int) -> float | None:
     denom = (2 * tp) + fp + fn
     if denom == 0:
@@ -266,7 +261,9 @@ def verified_frozen_benchmark(path: Path = FROZEN_BENCHMARK_FILE) -> dict:
             or data.get("source_document") != "docs/validation/PR8_REAL_THREE_ARM_RESULTS.md"):
         raise ShowcaseEvidenceError("FROZEN_BENCHMARK_INVALID")
     arms_in = data.get("arms")
-    if not isinstance(arms_in, list) or [a.get("id") for a in arms_in] != list(_FROZEN_ARM_COUNTS):
+    if (not isinstance(arms_in, list)
+            or not all(isinstance(a, dict) for a in arms_in)
+            or [a.get("id") for a in arms_in] != list(_FROZEN_ARM_COUNTS)):
         raise ShowcaseEvidenceError("FROZEN_BENCHMARK_INVALID")
     published = []
     for arm in arms_in:
@@ -283,15 +280,15 @@ def verified_frozen_benchmark(path: Path = FROZEN_BENCHMARK_FILE) -> dict:
             "medication_tp": arm["medication_tp"],
             "medication_fp": arm["medication_fp"],
             "medication_fn": arm["medication_fn"],
-            "medication_precision": _rate(arm["medication_tp"], arm["medication_tp"] + arm["medication_fp"]),
-            "medication_recall": _rate(arm["medication_tp"], arm["medication_tp"] + arm["medication_fn"]),
+            "medication_precision": counts_safe_rate(arm["medication_tp"], arm["medication_tp"] + arm["medication_fp"]),
+            "medication_recall": counts_safe_rate(arm["medication_tp"], arm["medication_tp"] + arm["medication_fn"]),
             "medication_f1": med_f1,
             "vital_tp": arm["vital_tp"],
             "vital_fp": arm["vital_fp"],
             "vital_fn": arm["vital_fn"],
             "vital_f1": vital_f1,
-            "ocr_cer": _rate(arm["cer_errors"], arm["cer_chars"]),
-            "ocr_wer": _rate(arm["wer_errors"], arm["wer_words"]),
+            "ocr_cer": counts_safe_rate(arm["cer_errors"], arm["cer_chars"]),
+            "ocr_wer": counts_safe_rate(arm["wer_errors"], arm["wer_words"]),
             "ocr_available": arm["ocr_available"],
             "critical_hits": arm["critical_hits"],
             "critical_total": arm["critical_total"],

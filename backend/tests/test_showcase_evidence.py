@@ -84,16 +84,8 @@ def test_tesseract_only_report_never_promoted_as_ai(tmp_path):
     assert not target.exists()
 
 
-def test_corrupt_published_evidence_fails_closed(tmp_path, monkeypatch):
-    import services.showcase_evidence as service
+def test_corrupt_published_evidence_fails_closed(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text('{"synthetic_only": false, "status": "completed_local_actual_predictions"}')
     with pytest.raises(ShowcaseEvidenceError):
         public_showcase(path=bad, recordings=tmp_path / "missing.json")
-
-    # Ensure the HTTP endpoint does not leak fixture paths or raw data on
-    # corruption and cannot silently substitute fabricated model results.
-    monkeypatch.setattr(service, "BASELINE_FILE", bad)
-    # The endpoint invokes public_showcase's bound default path, so directly
-    # verify the pure validation contract above; do not pretend monkeypatch
-    # changes an already bound default argument.

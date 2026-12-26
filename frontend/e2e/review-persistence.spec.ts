@@ -1,11 +1,7 @@
-import { test, expect, Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
+import { waitForReviewPage } from "./helpers";
 
 const BASE = "http://localhost:5173";
-
-async function waitForReviewPage(page: Page) {
-  await expect(page).toHaveURL(/\/review\/\d+/, { timeout: 15_000 });
-  await expect(page.getByText("Reviewer", { exact: true })).toBeVisible({ timeout: 10_000 });
-}
 
 test.describe("P0 Review Persistence & Category Acknowledgments", () => {
   test("Category completeness acknowledgments are initially unchecked and required", async ({ page }) => {

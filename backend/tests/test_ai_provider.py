@@ -1,15 +1,9 @@
 import json
-import os
 
 import pytest
 
 import backend.utils.ai_provider as ai_provider
 from backend.utils.ai_provider import AIDisabled, AIError
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 _VALID_RESPONSE = json.dumps({
     "whatItIs": "A beta-blocker used to manage heart conditions.",
@@ -30,10 +24,6 @@ _RESPONSE_MISSING_WHAT_IT_IS = json.dumps({
 })
 
 
-# ---------------------------------------------------------------------------
-# is_available()
-# ---------------------------------------------------------------------------
-
 def test_is_available_true(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")
     assert ai_provider.is_available() is True
@@ -48,10 +38,6 @@ def test_is_available_false_for_whitespace_key(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "   ")
     assert ai_provider.is_available() is False
 
-
-# ---------------------------------------------------------------------------
-# explain()
-# ---------------------------------------------------------------------------
 
 def test_explain_returns_parsed_dict(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-key")

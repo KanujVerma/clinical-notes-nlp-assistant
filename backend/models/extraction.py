@@ -14,7 +14,7 @@ class Extraction(Base):
     extracted_at = Column(DateTime, server_default=func.now())
 
     # Extended immutable extraction fields
-    public_id = Column(String(36), unique=True, index=True, default=lambda: str(uuid.uuid4()))
+    public_id = Column(String(36), unique=True, default=lambda: str(uuid.uuid4()))
     workspace_id = Column(String(36), nullable=True, index=True)
     source_revision_id = Column(String(36), nullable=True, index=True)
     source_text_hash = Column(String(64), nullable=True)

@@ -41,7 +41,7 @@ def test_multiple_medications():
 
 def test_returns_list():
     meds = extract_medications("No medications here.")
-    assert isinstance(meds, list)
+    assert meds == []
 
 
 # ---- Structured line parser tests ----
@@ -143,11 +143,7 @@ def test_negative_no_home_meds():
 def test_negative_allergy_line():
     meds = extract_medications(NEGATIVE_LINES)
     names = [m["name"].lower() for m in meds]
-    # "penicillin" should not appear as a medication without dose/route/freq
-    if "penicillin" in names:
-        penicillin = next(m for m in meds if m["name"].lower() == "penicillin")
-        # It must have at least one of dose, route, frequency to be a valid med
-        assert penicillin["route"] != "" or penicillin["frequency"] != "" or penicillin["dose"] != ""
+    assert not any("penicillin" in n for n in names)
 
 # ---- Frequency variant tests ----
 

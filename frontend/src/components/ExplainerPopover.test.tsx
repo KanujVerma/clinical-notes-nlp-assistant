@@ -177,7 +177,7 @@ describe('ExplainerPopover — AI actions', () => {
       />
     );
     fireEvent.click(screen.getByText('Generate AI explanation'));
-    expect(onRequestAi).toHaveBeenCalledWith('abbreviation', 'BID', undefined);
+    expect(onRequestAi).toHaveBeenCalledWith('abbreviation', 'BID');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
@@ -197,7 +197,29 @@ describe('ExplainerPopover — AI actions', () => {
       />
     );
     fireEvent.click(screen.getByText('Explain in more detail →'));
-    expect(onRequestAi).toHaveBeenCalledWith('medication', 'Metformin', undefined);
+    expect(onRequestAi).toHaveBeenCalledWith('medication', 'Metformin');
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('uses value prop instead of "Clinical Terms" on dictionary misses', () => {
+    const onRequestAi = vi.fn();
+    render(
+      <ExplainerPopover
+        top={100}
+        left={100}
+        value="unknowndrug"
+        medication={undefined}
+        abbreviations={undefined}
+        hasDictionaryEntry={false}
+        kind="medication"
+        aiAvailable={true}
+        onRequestAi={onRequestAi}
+        onClose={() => {}}
+      />
+    );
+    expect(screen.getByText('unknowndrug')).toBeInTheDocument();
+    expect(screen.queryByText('Clinical Terms')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Generate AI explanation'));
+    expect(onRequestAi).toHaveBeenCalledWith('medication', 'unknowndrug');
   });
 });

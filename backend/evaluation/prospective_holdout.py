@@ -19,7 +19,6 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 BACKEND = ROOT / "backend"

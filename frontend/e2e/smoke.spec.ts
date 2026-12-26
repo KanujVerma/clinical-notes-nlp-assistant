@@ -4,19 +4,10 @@
  *   backend: python app.py  (port 5000)
  *   frontend: npm run dev   (port 5173)
  */
-import { test, expect, Page } from "@playwright/test";
+import { test, expect } from "@playwright/test";
+import { waitForReviewPage } from "./helpers";
 
 const BASE = "http://localhost:5173";
-
-// ── helpers ────────────────────────────────────────────────────────────────
-
-async function waitForReviewPage(page: Page) {
-  await expect(page).toHaveURL(/\/review\/\d+/, { timeout: 15_000 });
-  // Wait for the Reviewer header — present regardless of field statuses
-  await expect(page.getByText("Reviewer", { exact: true })).toBeVisible({ timeout: 10_000 });
-}
-
-// ── tests ──────────────────────────────────────────────────────────────────
 
 test("Upload page loads", async ({ page }) => {
   await page.goto(BASE);
@@ -32,14 +23,14 @@ test("Seed demo → toast → auto-navigate to Queue", async ({ page }) => {
 
   await page.getByRole("button", { name: /Seed demo data/i }).click();
 
-  // Toast should appear
-  await expect(page.getByText(/Seeded|already exist/i)).toBeVisible({ timeout: 15_000 });
-
-  // Either navigates to /queue (new data) or stays on upload (already seeded)
-  // Either is acceptable — just confirm no crash
-  await page.waitForTimeout(1500);
-  const url = page.url();
-  expect(url === `${BASE}/` || url === `${BASE}/queue`).toBeTruthy();
+  const toast = page.getByText(/Seeded|already exist/i);
+  await expect(toast).toBeVisible({ timeout: 15_000 });
+  const toastText = (await toast.textContent()) ?? "";
+  if (/Seeded/i.test(toastText)) {
+    await expect(page).toHaveURL(`${BASE}/queue`, { timeout: 5_000 });
+  } else {
+    await expect(page).toHaveURL(`${BASE}/`);
+  }
 });
 
 test("Queue page lists pending notes", async ({ page }) => {
@@ -125,24 +116,20 @@ test("Review page — edit a field value and save corrections", async ({ page })
   await page.getByRole("button", { name: /Extract & Review/i }).click();
   await waitForReviewPage(page);
 
-  // Acknowledge all 4 categories
   await page.locator('[data-testid="ack-metadata"]').check();
   await page.locator('[data-testid="ack-vitals"]').check();
   await page.locator('[data-testid="ack-medications"]').check();
   await page.locator('[data-testid="ack-instructions"]').check();
 
-  // Click Edit on first field
   const firstValue = page.locator('[data-testid="field-value"]').first();
   await firstValue.hover();
   await page.getByRole("button", { name: "Edit" }).first().click();
 
-  // Type a new value
   const input = page.locator("input").first();
   await input.click({ clickCount: 3 });
   await input.fill("edited value");
   await page.getByRole("button", { name: "save" }).first().click();
 
-  // Accept all remaining pending fields (which preserves the corrected field and saves)
   await page.getByRole("button", { name: /Accept all/i }).click();
 
   // Flash message or auto-advance
@@ -193,32 +180,27 @@ test("Re-review — previously reviewed note shows banner", async ({ page }) => 
   await page.getByRole("button", { name: /Extract & Review/i }).click();
   await waitForReviewPage(page);
 
-  // Acknowledge all 4 categories
   await page.locator('[data-testid="ack-metadata"]').check();
   await page.locator('[data-testid="ack-vitals"]').check();
   await page.locator('[data-testid="ack-medications"]').check();
   await page.locator('[data-testid="ack-instructions"]').check();
 
-  // Accept all
   await page.getByRole("button", { name: /Accept all/i }).click();
   await page.waitForTimeout(2_000);
 
-  // Go to History and re-open the note
   await page.goto(`${BASE}/history`);
   await expect(page.locator("table tbody tr").first()).toBeVisible({ timeout: 6_000 });
 
-  // Set up dialog handler to accept any unsaved-changes prompt
   page.on("dialog", (d) => d.accept());
   await page.locator("table tbody tr").first().click();
   await waitForReviewPage(page);
 
-  // Re-review banner should be visible
   await expect(page.getByText(/Previously reviewed/i)).toBeVisible({ timeout: 5_000 });
 });
 
 test("Metrics page loads without error", async ({ page }) => {
   await page.goto(`${BASE}/metrics`);
-  // Either shows metrics content or the eval-not-run banner — no red error text
-  await expect(page.getByText(/Metrics|Evaluation|Correction Rate/i).first()).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator("main")).toBeVisible({ timeout: 5_000 });
+  await expect(page.locator("main").getByText(/Correction Rate|Operational Issues|Validation Lab|Review Activity/i).first()).toBeVisible({ timeout: 5_000 });
   await expect(page.locator("text=/Failed to load/i")).not.toBeVisible();
 });

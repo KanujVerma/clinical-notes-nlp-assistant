@@ -2,10 +2,57 @@ import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
 
+interface MetricBucket {
+  f1?: number | null;
+  precision?: number | null;
+  recall?: number | null;
+  support?: number | null;
+}
+
+interface EvalRunItem {
+  run_id: string;
+  evaluator?: string;
+  started_at?: string;
+  note_count?: number;
+  summary?: {
+    overall?: MetricBucket;
+    medications?: MetricBucket;
+    vitals?: MetricBucket;
+    instructions?: MetricBucket;
+  };
+}
+
+interface EvalMedEntry {
+  name?: string;
+  dose?: string;
+}
+
+interface EvalMedPair {
+  pred?: EvalMedEntry;
+  label?: EvalMedEntry;
+  attribute_mismatches?: Record<string, [unknown, unknown] | unknown>;
+}
+
+interface EvalCaseResult {
+  note_id: string;
+  medications?: {
+    tp?: number;
+    fp?: number;
+    fn?: number;
+    false_negatives?: EvalMedEntry[];
+    false_positives?: EvalMedEntry[];
+    pairs?: EvalMedPair[];
+  };
+}
+
+interface EvalRunDetail {
+  cases?: EvalCaseResult[];
+}
+
 export default function ValidationLab() {
-  const [runs, setRuns] = useState<any[]>([]);
+  const [runs, setRuns] = useState<EvalRunItem[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [selectedRunDetail, setSelectedRunDetail] = useState<any | null>(null);
+  const [selectedRunDetail, setSelectedRunDetail] = useState<EvalRunDetail | null>(null);
   const [loading, setLoading] = useState(false);
   const [runningEval, setRunningEval] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -22,8 +69,8 @@ export default function ValidationLab() {
       if (data.length > 0 && !selectedRunId) {
         setSelectedRunId(data[0].run_id);
       }
-    } catch (err: any) {
-      setError(err.message || "Failed to load evaluation runs");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to load evaluation runs");
     } finally {
       setLoading(false);
     }
@@ -34,9 +81,20 @@ export default function ValidationLab() {
       setSelectedRunDetail(null);
       return;
     }
+    let cancelled = false;
     api.getEvalRunDetail(selectedRunId)
-      .then((detail) => setSelectedRunDetail(detail))
-      .catch(() => setSelectedRunDetail(null));
+      .then((detail) => {
+        if (!cancelled) setSelectedRunDetail(detail);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setSelectedRunDetail(null);
+          setError(err instanceof Error ? err.message : "Failed to load evaluation run details");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [selectedRunId]);
 
   async function handleTriggerRun() {
@@ -46,8 +104,8 @@ export default function ValidationLab() {
       const res = await api.triggerEvalRun();
       await loadRuns();
       setSelectedRunId(res.run_id);
-    } catch (err: any) {
-      setError(err.message || "Failed running evaluation");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed running evaluation");
     } finally {
       setRunningEval(false);
     }
@@ -110,7 +168,7 @@ export default function ValidationLab() {
           <div className="flex-1 space-y-2 overflow-y-auto">
             {runs.map((r) => {
               const isSelected = r.run_id === selectedRunId;
-              const f1 = r.summary?.overall?.f1 ?? 0;
+              const f1 = r.summary?.overall?.f1;
               return (
                 <div
                   key={r.run_id}
@@ -200,7 +258,7 @@ export default function ValidationLab() {
 
                 <div className="flex-1 overflow-y-auto space-y-3">
                   {selectedRunDetail?.cases ? (
-                    selectedRunDetail.cases.map((c: any) => (
+                    selectedRunDetail.cases.map((c) => (
                       <div key={c.note_id} className="rounded-lg border border-slate-800/80 bg-slate-900/30 p-3.5">
                         <div className="flex items-center justify-between">
                           <span className="font-mono text-xs font-bold text-slate-300">
@@ -213,35 +271,35 @@ export default function ValidationLab() {
                           </div>
                         </div>
 
-                        {c.medications?.false_negatives?.length > 0 && (
+                        {(c.medications?.false_negatives?.length ?? 0) > 0 && (
                           <div className="mt-2 text-xs text-rose-300">
                             <span className="font-semibold text-rose-400">Missed: </span>
-                            {c.medications.false_negatives.map((m: any, idx: number) => (
+                            {c.medications?.false_negatives?.map((m, idx) => (
                               <span key={idx} className="mr-2">
                                 {m.name} {m.dose}
                               </span>
                             ))}
                           </div>
                         )}
-                        {c.medications?.false_positives?.length > 0 && (
+                        {(c.medications?.false_positives?.length ?? 0) > 0 && (
                           <div className="mt-1 text-xs text-amber-300">
                             <span className="font-semibold text-amber-400">Extra (FP): </span>
-                            {c.medications.false_positives.map((m: any, idx: number) => (
+                            {c.medications?.false_positives?.map((m, idx) => (
                               <span key={idx} className="mr-2">
                                 {m.name} {m.dose}
                               </span>
                             ))}
                           </div>
                         )}
-                        {c.medications?.pairs?.filter((p: any) => Object.keys(p.attribute_mismatches || {}).length > 0).length > 0 && (
+                        {(c.medications?.pairs?.filter((p) => Object.keys(p.attribute_mismatches || {}).length > 0).length ?? 0) > 0 && (
                           <div className="mt-1.5 text-xs text-rose-300">
                             <span className="font-semibold text-rose-400">Attribute Mismatches: </span>
-                            {c.medications.pairs
-                              .filter((p: any) => Object.keys(p.attribute_mismatches || {}).length > 0)
-                              .map((p: any, idx: number) => {
+                            {c.medications?.pairs
+                              ?.filter((p) => Object.keys(p.attribute_mismatches || {}).length > 0)
+                              .map((p, idx) => {
                                 const medName = p.pred?.name || p.label?.name || "Medication";
                                 const diffs = Object.entries(p.attribute_mismatches || {})
-                                  .map(([attr, vals]: [string, any]) => `${attr}: "${Array.isArray(vals) ? vals[0] : vals}" ≠ "${Array.isArray(vals) ? vals[1] : ''}"`)
+                                  .map(([attr, vals]) => `${attr}: "${Array.isArray(vals) ? String(vals[0]) : String(vals)}" ≠ "${Array.isArray(vals) ? String(vals[1]) : ''}"`)
                                   .join(", ");
                                 return (
                                   <span key={idx} className="mr-3 inline-block">

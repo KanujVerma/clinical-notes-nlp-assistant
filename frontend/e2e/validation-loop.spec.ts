@@ -3,6 +3,7 @@
  * metric drilldown membership, stale source, and rejected historical replay.
  */
 import { test, expect, Page } from "@playwright/test";
+import { waitForReviewPage } from "./helpers";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,8 +18,7 @@ async function openReview(page: Page) {
   await page.goto(BASE);
   await page.getByPlaceholder("Paste clinical note text here...").fill(NOTE);
   await page.getByRole("button", { name: /Extract & Review/i }).click();
-  await expect(page).toHaveURL(/\/review\/\d+/, { timeout: 15_000 });
-  await expect(page.getByText("Reviewer", { exact: true })).toBeVisible({ timeout: 10_000 });
+  await waitForReviewPage(page);
 }
 
 test("validation loop keeps correction, drilldown, and stale replay distinct", async ({ page }) => {

@@ -1,6 +1,6 @@
-import sys, os, json, pytest
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+import pytest
 from app import create_app
+from conftest import explicit_accepts
 
 SID = "test-session-abc"
 SID2 = "other-session-xyz"
@@ -17,16 +17,29 @@ def client(tmp_path):
         yield c
 
 
-def _explicit_accepts(extracted):
-    result = {}
-    for category in ("vitals", "instructions", "metadata"):
-        for key, value in (extracted.get(category) or {}).items():
-            if value is not None:
-                result[f"{category}.{key}"] = {"decision": "accept"}
-    for idx, med in enumerate(extracted.get("medications") or []):
-        med_id = med.get("id") or med.get("source_occurrence_id") or f"med_{idx}"
-        result[f"med.{med_id}"] = {"decision": "accept"}
-    return result
+def _submit_review(client, sid, text, edit_bp=None):
+    note_data = client.post("/api/notes", json={"text": text}, headers={"X-Session-ID": sid}).get_json()
+    note_id = note_data["note_id"]
+    rev_id = note_data["revision_id"]
+    ext_id = note_data["extraction_id"]
+    source = client.get(f"/api/notes/{note_id}/source", headers={"X-Session-ID": sid}).json
+    decisions = explicit_accepts(note_data["extracted_json"])
+    if edit_bp is not None:
+        decisions["vitals.blood_pressure"] = {"decision": "edit", "value": edit_bp}
+    else:
+        decisions["vitals.blood_pressure"] = {"decision": "accept"}
+    return client.post(f"/api/extractions/{ext_id}/reviews", json={
+        "note_id": note_id,
+        "source_revision_id": rev_id,
+        "extraction_id": ext_id,
+        "source_hash": source["sha256"],
+        "expected_lock_version": 0,
+        "event_kind": "review_completed",
+        "item_decisions": decisions,
+        "category_acknowledgments": {
+            "metadata": True, "vitals": True, "medications": True, "instructions": True,
+        },
+    }, headers={"X-Session-ID": sid})
 
 
 def test_metrics_missing_session_returns_400(client):
@@ -52,28 +65,7 @@ def test_metrics_correction_rates_shape_when_empty(client):
 
 
 def test_metrics_correction_rates_after_validation(client):
-    note_resp = client.post("/api/notes", json={"text": "BP: 120/80. HR: 72."}, headers={"X-Session-ID": SID})
-    note_data = note_resp.get_json()
-    note_id = note_data["note_id"]
-    rev_id = note_data["revision_id"]
-    ext_id = note_data["extraction_id"]
-    source = client.get(f"/api/notes/{note_id}/source", headers={"X-Session-ID": SID}).json
-
-    res = client.post(f"/api/extractions/{ext_id}/reviews", json={
-        "note_id": note_id,
-        "source_revision_id": rev_id,
-        "extraction_id": ext_id,
-        "source_hash": source["sha256"],
-        "expected_lock_version": 0,
-        "event_kind": "review_completed",
-        "item_decisions": {
-            **_explicit_accepts(note_data["extracted_json"]),
-            "vitals.blood_pressure": {"decision": "edit", "value": "130/85"},
-        },
-        "category_acknowledgments": {
-            "metadata": True, "vitals": True, "medications": True, "instructions": True,
-        },
-    }, headers={"X-Session-ID": SID})
+    res = _submit_review(client, SID, "BP: 120/80. HR: 72.", edit_bp="130/85")
     assert res.status_code == 201
 
     resp = client.get("/api/metrics", headers={"X-Session-ID": SID})
@@ -88,28 +80,7 @@ def test_metrics_correction_rates_after_validation(client):
 
 
 def test_metrics_correction_rate_zero_when_no_corrections(client):
-    note_resp = client.post("/api/notes", json={"text": "BP: 120/80."}, headers={"X-Session-ID": SID})
-    note_data = note_resp.get_json()
-    note_id = note_data["note_id"]
-    rev_id = note_data["revision_id"]
-    ext_id = note_data["extraction_id"]
-    source = client.get(f"/api/notes/{note_id}/source", headers={"X-Session-ID": SID}).json
-
-    res = client.post(f"/api/extractions/{ext_id}/reviews", json={
-        "note_id": note_id,
-        "source_revision_id": rev_id,
-        "extraction_id": ext_id,
-        "source_hash": source["sha256"],
-        "expected_lock_version": 0,
-        "event_kind": "review_completed",
-        "item_decisions": {
-            **_explicit_accepts(note_data["extracted_json"]),
-            "vitals.blood_pressure": {"decision": "accept"},
-        },
-        "category_acknowledgments": {
-            "metadata": True, "vitals": True, "medications": True, "instructions": True,
-        },
-    }, headers={"X-Session-ID": SID})
+    res = _submit_review(client, SID, "BP: 120/80.")
     assert res.status_code == 201
 
     resp = client.get("/api/metrics", headers={"X-Session-ID": SID})
@@ -119,29 +90,7 @@ def test_metrics_correction_rate_zero_when_no_corrections(client):
 
 
 def test_metrics_isolates_by_session(client):
-    # SID2 creates and validates a note with corrections; SID should see no validations
-    note_resp = client.post("/api/notes", json={"text": "BP: 120/80."}, headers={"X-Session-ID": SID2})
-    note_data = note_resp.get_json()
-    note_id = note_data["note_id"]
-    rev_id = note_data["revision_id"]
-    ext_id = note_data["extraction_id"]
-    source = client.get(f"/api/notes/{note_id}/source", headers={"X-Session-ID": SID2}).json
-
-    client.post(f"/api/extractions/{ext_id}/reviews", json={
-        "note_id": note_id,
-        "source_revision_id": rev_id,
-        "extraction_id": ext_id,
-        "source_hash": source["sha256"],
-        "expected_lock_version": 0,
-        "event_kind": "review_completed",
-        "item_decisions": {
-            **_explicit_accepts(note_data["extracted_json"]),
-            "vitals.blood_pressure": {"decision": "edit", "value": "130/85"},
-        },
-        "category_acknowledgments": {
-            "metadata": True, "vitals": True, "medications": True, "instructions": True,
-        },
-    }, headers={"X-Session-ID": SID2})
+    _submit_review(client, SID2, "BP: 120/80.", edit_bp="130/85")
 
     resp = client.get("/api/metrics", headers={"X-Session-ID": SID})
     db_stats = resp.get_json()["db_stats"]

@@ -1,6 +1,5 @@
 import hashlib
 import hmac
-import uuid
 from datetime import datetime, timezone
 from flask import g, jsonify, make_response, abort, request
 from config import Config
@@ -49,6 +48,11 @@ def require_session() -> str:
                 403,
             ))
         # Check workspace state
+        if ws.state == "expired":
+            abort(make_response(
+                jsonify({"error": "Workspace capability token expired", "code": "TOKEN_EXPIRED"}),
+                401,
+            ))
         if ws.state != "active":
             abort(make_response(
                 jsonify({"error": f"Workspace {wid} is {ws.state}", "code": "WORKSPACE_INACTIVE"}),
@@ -74,11 +78,7 @@ def require_session() -> str:
                     401,
                 ))
             t_hash = hash_token(token)
-            legacy_uuid5 = uuid.uuid5(uuid.NAMESPACE_DNS, token).hex
-            if not (
-                hmac.compare_digest(t_hash, ws.capability_token_hash)
-                or hmac.compare_digest(legacy_uuid5, ws.capability_token_hash)
-            ):
+            if not hmac.compare_digest(t_hash, ws.capability_token_hash):
                 abort(make_response(
                     jsonify({"error": "Invalid capability token", "code": "INVALID_TOKEN"}),
                     403,

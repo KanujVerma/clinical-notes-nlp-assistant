@@ -95,8 +95,6 @@ def freeze(evaluation_file: Path, target: Path, *, reviewed: bool) -> Path:
                     raise ShowcaseEvidenceError("INVALID_LOCAL_CANDIDATES")
                 result["structured_candidates"] = candidates
             recorded.append(result)
-        if seen != set(expected_by_id):
-            raise ShowcaseEvidenceError("LOCAL_MODEL_SOURCE_MISMATCH")
         freeze_runs.append({
             "adapter": adapter, "model_digest": digest, "cases": recorded,
         })

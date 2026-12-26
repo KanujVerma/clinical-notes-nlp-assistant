@@ -87,7 +87,16 @@ def score_frozen_transcriptions(manifest_path: Path, report_path: Path) -> dict:
             expected = case.get("expected_medications")
             if not isinstance(expected, list):
                 raise ValueError("MEDICATION_REPLAY_GOLD_MISMATCH")
-            parsed = run_pipeline(text_by_id[case_id])["medications"]
+            parsed = []
+            for m in run_pipeline(text_by_id[case_id])["medications"]:
+                frequency = str(m.get("frequency", "")).strip()
+                qualifier = str(m.get("qualifier", "")).strip().lower()
+                folded = frequency.lower()
+                if "as needed" in qualifier and "as needed" not in folded:
+                    frequency = (frequency + " as needed").strip()
+                elif "prn" in qualifier and "prn" not in folded:
+                    frequency = (frequency + " PRN").strip()
+                parsed.append({**m, "frequency": frequency})
             score = score_occurrences(expected, parsed, FIELDS, "name")
             tp += score["tp"]
             fp += score["fp"]

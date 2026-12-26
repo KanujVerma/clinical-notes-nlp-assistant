@@ -1,18 +1,47 @@
 import io
 import json
+import logging
+import math
 import hashlib
 import os
+import textwrap
 import fitz
 from PIL import Image, ImageDraw
 from flask import Blueprint, g, jsonify, request, send_file
-from models import Note, NoteRevision, Extraction, OperationalIssue, SourceAsset
+from models import Note, NoteRevision, Extraction, SourceAsset
 from utils.session import require_session
 from extractors.pipeline import run_pipeline
-from validation.checker import check_extraction
+from services.issue_persistence import persist_extraction_issues
 from utils.coordinates import transform_bbox, validate_bbox_geometry, check_source_image_agreement
 from config import Config
 
 bp = Blueprint("revisions", __name__)
+logger = logging.getLogger(__name__)
+
+
+def _sanitize_pages(raw_pages: list) -> list:
+    return [
+        {
+            "page_number": p.get("page_number", idx + 1),
+            "width": p.get("width", 800),
+            "height": p.get("height", 1100),
+            "acquisition_method": p.get("acquisition_method", "binary_asset"),
+            "confidence": p.get("confidence", 1.0),
+            "boxes": [],
+        }
+        for idx, p in enumerate(raw_pages)
+    ]
+
+
+def _wrap_text_pages(raw_text: str, width: int = 80, lines_per_page: int = 45) -> tuple[list[str], int]:
+    wrapped_lines = []
+    for line in (raw_text or "").split("\n"):
+        if not line:
+            wrapped_lines.append("")
+        else:
+            wrapped_lines.extend(textwrap.wrap(line, width=width) or [""])
+    total_pages = max(1, math.ceil(len(wrapped_lines) / lines_per_page))
+    return wrapped_lines, total_pages
 
 
 @bp.post("/api/notes/<int:note_id>/revisions")
@@ -20,7 +49,11 @@ def append_revision(note_id: int):
     if Config.APP_MODE == "hosted_demo":
         return jsonify({"error": "Source replacement is disabled in the public sandbox", "code": "FEATURE_RESTRICTED"}), 403
     sid = require_session()
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "Request body must be a JSON object", "code": "INVALID_INPUT"}), 422
     new_text = body.get("raw_text") if "raw_text" in body else body.get("text")
     if not isinstance(new_text, str) or not new_text.strip():
         return jsonify({"error": "Nonempty text is required", "code": "EMPTY_TEXT"}), 422
@@ -74,19 +107,9 @@ def append_revision(note_id: int):
         if raw_pages_str:
             try:
                 raw_pages = json.loads(raw_pages_str)
-                clean_pages = [
-                    {
-                        "page_number": p.get("page_number", idx + 1),
-                        "width": p.get("width", 800),
-                        "height": p.get("height", 1100),
-                        "acquisition_method": p.get("acquisition_method", "binary_asset"),
-                        "confidence": p.get("confidence", 1.0),
-                        "boxes": [],
-                    }
-                    for idx, p in enumerate(raw_pages)
-                ]
-                inherited_pages_json = json.dumps(clean_pages)
-            except Exception:
+                inherited_pages_json = json.dumps(_sanitize_pages(raw_pages))
+            except (json.JSONDecodeError, TypeError, AttributeError) as exc:
+                logger.warning("Failed to inherit pages_json for note %s: %s", note.id, exc)
                 inherited_pages_json = None
 
     new_rev = NoteRevision(
@@ -117,34 +140,25 @@ def append_revision(note_id: int):
     g.db.add(ext)
     g.db.flush()
 
-    # Run independent validation checks
-    issues = check_extraction(new_rev, ext)
-    for iss in issues:
-        op_issue = OperationalIssue(
-            workspace_id=sid,
-            note_id=note.id,
-            source_revision_id=new_rev.id,
-            extraction_id=ext.public_id,
-            issue_code=iss.issue_code,
-            severity=iss.severity,
-            category=iss.category,
-            item_id=iss.item_id,
-            field_path=iss.field_path,
-            evidence_span_json=json.dumps(iss.evidence_span) if iss.evidence_span else None,
-            safe_explanation=iss.safe_explanation,
-            check_policy_version=iss.check_policy_version,
-        )
-        g.db.add(op_issue)
+    issues = persist_extraction_issues(
+        g.db,
+        workspace_id=sid,
+        note_id=note.id,
+        source_revision_id=new_rev.id,
+        extraction_id=ext.public_id,
+        rev=new_rev,
+        ext=ext,
+    )
 
     # Atomically advance the head only if it still matches the caller's exact
     # source and lock; a competing writer rolls back this entire new revision,
     # extraction and its issues instead of silently winning the last write.
-    from sqlalchemy import update
+    from sqlalchemy import or_, update
     result = g.db.execute(
         update(Note)
         .where(
             Note.id == note.id,
-            Note.workspace_id == sid,
+            or_(Note.workspace_id == sid, Note.session_id == sid),
             Note.current_source_revision_id == expected_revision,
             Note.lock_version == expected_lock_version,
         )
@@ -234,7 +248,8 @@ def get_note_source(note_id: int):
         if rev.pages_json:
             try:
                 pages = json.loads(rev.pages_json)
-            except Exception:
+            except (json.JSONDecodeError, TypeError) as exc:
+                logger.warning("Failed to parse pages_json for revision %s: %s", rev.id, exc)
                 pages = []
         elif rev.acquisition_run_id:
             from models import AcquisitionRun
@@ -242,7 +257,8 @@ def get_note_source(note_id: int):
             if acq and acq.pages_json:
                 try:
                     pages = json.loads(acq.pages_json)
-                except Exception:
+                except (json.JSONDecodeError, TypeError) as exc:
+                    logger.warning("Failed to parse pages_json for acquisition %s: %s", acq.id, exc)
                     pages = []
         elif rev.source_asset_id:
             from models import AcquisitionRun
@@ -255,33 +271,13 @@ def get_note_source(note_id: int):
             if acq and acq.pages_json:
                 try:
                     raw_pages = json.loads(acq.pages_json)
-                    pages = [
-                        {
-                            "page_number": p.get("page_number", idx + 1),
-                            "width": p.get("width", 800),
-                            "height": p.get("height", 1100),
-                            "acquisition_method": p.get("acquisition_method", "binary_asset"),
-                            "confidence": p.get("confidence", 1.0),
-                            "boxes": [],
-                        }
-                        for idx, p in enumerate(raw_pages)
-                    ]
-                except Exception:
+                    pages = _sanitize_pages(raw_pages)
+                except (json.JSONDecodeError, TypeError, AttributeError) as exc:
+                    logger.warning("Failed to parse pages_json for asset %s: %s", rev.source_asset_id, exc)
                     pages = []
 
     if not pages:
-        import textwrap
-        import math
-
-        wrapped_lines = []
-        for line in (raw_text or "").split("\n"):
-            if not line:
-                wrapped_lines.append("")
-            else:
-                wrapped_lines.extend(textwrap.wrap(line, width=80) or [""])
-
-        lines_per_page = 45
-        total_text_pages = max(1, math.ceil(len(wrapped_lines) / lines_per_page))
+        _, total_text_pages = _wrap_text_pages(raw_text)
         pages = [
             {
                 "page_number": p,
@@ -371,12 +367,11 @@ def get_page_image(note_id: int, page_number: int):
                     if page_number < 1 or page_number > len(doc):
                         return jsonify({"error": f"Page {page_number} out of bounds (1..{len(doc)})", "code": "PAGE_OUT_OF_BOUNDS"}), 404
                     page = doc[page_number - 1]
-                    rot_deg = (rotation % 360 + 360) % 360
                     zoom = 150.0 / 72.0
                     estimated_pixels = page.rect.width * page.rect.height * zoom * zoom
                     if estimated_pixels > 20_000_000:
                         return jsonify({"error": "Page raster size exceeded", "code": "PAGE_TOO_LARGE"}), 413
-                    mat = fitz.Matrix(zoom, zoom).prerotate(rot_deg)
+                    mat = fitz.Matrix(zoom, zoom).prerotate(rotation)
                     pix = page.get_pixmap(matrix=mat)
                     img_bytes = pix.tobytes("png")
                     return send_file(io.BytesIO(img_bytes), mimetype="image/png")
@@ -387,28 +382,15 @@ def get_page_image(note_id: int, page_number: int):
                 if page_number != 1:
                     return jsonify({"error": "Image assets have only page 1", "code": "PAGE_OUT_OF_BOUNDS"}), 404
                 with Image.open(asset.storage_key) as img:
-                    rot_deg = (rotation % 360 + 360) % 360
-                    if rot_deg != 0:
-                        img = img.rotate(-rot_deg, expand=True)
+                    if rotation != 0:
+                        img = img.rotate(-rotation, expand=True)
                     buf = io.BytesIO()
                     img.save(buf, format="PNG")
                     buf.seek(0)
                     return send_file(buf, mimetype="image/png")
 
-    # If no binary source asset, generate a clean rendered document page image
-    import textwrap
-    import math
-
-    text = rev.raw_text or note.raw_text or ""
-    wrapped_lines = []
-    for line in text.split("\n"):
-        if not line:
-            wrapped_lines.append("")
-        else:
-            wrapped_lines.extend(textwrap.wrap(line, width=80) or [""])
-
     lines_per_page = 45
-    total_pages = max(1, math.ceil(len(wrapped_lines) / lines_per_page))
+    wrapped_lines, total_pages = _wrap_text_pages(rev.raw_text or note.raw_text or "", lines_per_page=lines_per_page)
     if page_number < 1 or page_number > total_pages:
         return jsonify({"error": f"Page {page_number} out of bounds (1..{total_pages})", "code": "PAGE_OUT_OF_BOUNDS"}), 404
 
@@ -430,9 +412,8 @@ def get_page_image(note_id: int, page_number: int):
     if total_pages > 1:
         draw.text((360, 1070), f"Page {page_number} of {total_pages}", fill=(148, 163, 184))
 
-    rot_deg = (rotation % 360 + 360) % 360
-    if rot_deg != 0:
-        img = img.rotate(-rot_deg, expand=True)
+    if rotation != 0:
+        img = img.rotate(-rotation, expand=True)
 
     buf = io.BytesIO()
     img.save(buf, format="PNG")
@@ -450,7 +431,11 @@ def verify_evidence_geometry(note_id: int):
     if not note:
         return jsonify({"error": "Note not found", "code": "NOT_FOUND"}), 404
 
-    body = request.get_json(silent=True) or {}
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "Request body must be a JSON object", "code": "INVALID_INPUT"}), 422
     span_text = body.get("span_text", "")
     bbox = body.get("bbox")
     try:
@@ -473,7 +458,8 @@ def verify_evidence_geometry(note_id: int):
     if rev and rev.pages_json:
         try:
             pages = json.loads(rev.pages_json)
-        except Exception:
+        except json.JSONDecodeError as exc:
+            logger.warning("Failed to parse pages_json for revision %s: %s", rev.id, exc)
             pages = []
 
     target_page = None
@@ -492,12 +478,7 @@ def verify_evidence_geometry(note_id: int):
     page_boxes = target_page.get("boxes", []) if target_page else []
 
     is_valid, code, explanation = validate_bbox_geometry(bbox, page_width, page_height)
-    transformed = None
-    if is_valid:
-        try:
-            transformed = transform_bbox(bbox, page_width, page_height, rotation=rotation)
-        except Exception:
-            transformed = None
+    transformed = transform_bbox(bbox, page_width, page_height, rotation=rotation) if is_valid else None
 
     agreement_res = check_source_image_agreement(
         span_text=span_text,

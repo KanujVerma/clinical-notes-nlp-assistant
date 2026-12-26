@@ -1,4 +1,3 @@
-import json
 from flask import Blueprint, g, jsonify, request
 from pydantic import ValidationError
 from models import Note, ReviewEvent
@@ -19,7 +18,11 @@ bp = Blueprint("reviews", __name__)
 @bp.post("/api/extractions/<string:ext_id>/reviews")
 def submit_review(ext_id: str):
     sid = require_session()
-    raw_body = request.get_json(silent=True) or {}
+    raw_body = request.get_json(silent=True)
+    if raw_body is None:
+        raw_body = {}
+    if not isinstance(raw_body, dict):
+        return jsonify({"error": "request body must be a JSON object", "code": "INVALID_INPUT"}), 422
 
     # Extract Idempotency-Key header if not in body
     idemp_header = request.headers.get("Idempotency-Key")

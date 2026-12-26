@@ -368,6 +368,3 @@ def test_cli_preflight_does_not_query_models_or_create_artifacts(manifest, monke
 def test_resource_absence_is_not_claimed_as_zero_and_swap_is_not_peak():
     report = runner._swap_used_macos_bytes()
     assert report is None or (type(report) is int and report >= 0)
-    assert "system_swap_used_before_bytes" not in {
-        "status": "not_measured_in_compare_only"
-    }

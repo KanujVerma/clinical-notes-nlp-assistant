@@ -25,6 +25,11 @@ describe("validateBboxGeometry", () => {
   it("rejects out of bounds geometry", () => {
     expect(validateBboxGeometry([10, 20, 150, 60], 100, 100).code).toBe("OUT_OF_BOUNDS");
   });
+
+  it("rejects NaN page dimensions", () => {
+    expect(validateBboxGeometry([10, 20, 50, 60], Number.NaN, 100).code).toBe("INVALID_PAGE_DIMENSIONS");
+    expect(validateBboxGeometry([10, 20, 50, 60], 100, Number.POSITIVE_INFINITY).code).toBe("INVALID_PAGE_DIMENSIONS");
+  });
 });
 
 describe("transformBbox", () => {
@@ -136,5 +141,15 @@ describe("checkSourceImageAgreement", () => {
     const res = checkSourceImageAgreement("Lisinopril", null, pageBoxes, 100, 100);
     expect(res.agreement).toBe(false);
     expect(res.status).toBe("missing_geometry");
+  });
+
+  it("rejects punctuation-only spans and partial-word substrings", () => {
+    const emptyRes = checkSourceImageAgreement("---", [8, 8, 75, 28], pageBoxes, 100, 100);
+    expect(emptyRes.agreement).toBe(false);
+    expect(emptyRes.similarity).toBe(0);
+
+    const partialRes = checkSourceImageAgreement("Lisino", [8, 8, 75, 28], pageBoxes, 100, 100);
+    expect(partialRes.agreement).toBe(false);
+    expect(partialRes.similarity).toBe(0);
   });
 });

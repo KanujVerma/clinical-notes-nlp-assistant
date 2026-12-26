@@ -6,7 +6,7 @@ Writes results to backend/evaluation/results.json.
 Prints a formatted summary.
 Usage: python scripts/run_evaluation.py
 """
-import sys, os, json
+import sys, json
 from pathlib import Path
 
 _BACKEND = Path(__file__).parent.parent / "backend"
@@ -15,7 +15,7 @@ sys.path.insert(0, str(_BACKEND))
 from config import Config
 from extractors.pipeline import run_pipeline
 from evaluation.compare import (
-    compare_vitals, compare_instructions, compare_medications, compare_metadata
+    compare_vitals, compare_instructions, compare_medications
 )
 from evaluation.metrics import compute_metrics, aggregate_metrics
 from evaluation.report import build_report, print_summary
@@ -30,7 +30,7 @@ def evaluate_note(note_text: str, label: dict) -> dict:
     v_tp, v_fp, v_fn = compare_vitals(prediction.get("vitals", {}), label.get("vitals", {}))
     m_tp, m_fp, m_fn = compare_medications(prediction.get("medications", []), label.get("medications", []))
     i_tp, i_fp, i_fn = compare_instructions(prediction.get("instructions", {}), label.get("instructions", {}))
-    mt_tp, mt_fp, mt_fn = compare_metadata(prediction.get("metadata", {}), label.get("metadata", {}))
+    mt_tp, mt_fp, mt_fn = compare_vitals(prediction.get("metadata", {}), label.get("metadata", {}))
 
     return {
         "vitals_f1": compute_metrics(v_tp, v_fp, v_fn)["f1"],

@@ -1,17 +1,5 @@
-from typing import Optional, Dict, Any, List, Literal
+from typing import Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
-
-
-class ItemDecision(BaseModel):
-    decision: str  # accept | edit | remove | add | pending
-    value: Optional[Any] = None
-    attribute_decisions: Optional[Dict[str, Dict[str, Any]]] = None  # for medication child attributes
-    evidence: Optional[Dict[str, Any]] = None
-    reason: Optional[str] = None
-    category: Optional[str] = None
-    entity_id: Optional[str] = None
-    attribute: Optional[str] = None
-    no_direct_span_reason: Optional[str] = None
 
 
 class IssueDisposition(BaseModel):

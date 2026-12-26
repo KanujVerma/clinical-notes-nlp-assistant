@@ -135,4 +135,49 @@ describe("ExplainerTrigger integration", () => {
     );
     expect(screen.queryByRole("button", { name: /show explanation/i })).not.toBeInTheDocument();
   });
+
+  it("renders explainer trigger in corrected state even when showing diff", () => {
+    render(
+      <FieldEditor
+        label="medication"
+        value="metformin"
+        originalValue="metfomin"
+        status="corrected"
+        category="med"
+        isActive={true}
+        onActivate={vi.fn()}
+        onChange={vi.fn()}
+        explainerKind="medication"
+      />
+    );
+    expect(screen.getByRole("button", { name: /show explanation/i })).toBeInTheDocument();
+  });
+});
+
+describe("prop sync and triggerEdit guards", () => {
+  it("updates displayed value when value prop changes without remounting", () => {
+    const { rerender } = render(
+      <FieldEditor label="bp" value="120/80" status="pending" category="vitals" isActive={true} onActivate={vi.fn()} onChange={vi.fn()} />
+    );
+    expect(screen.getByTestId("field-value")).toHaveTextContent("120/80");
+    rerender(
+      <FieldEditor label="bp" value="140/90" status="pending" category="vitals" isActive={true} onActivate={vi.fn()} onChange={vi.fn()} />
+    );
+    expect(screen.getByTestId("field-value")).toHaveTextContent("140/90");
+    rerender(
+      <FieldEditor label="bp" value="150/95" originalValue="120/80" status="corrected" category="vitals" isActive={true} onActivate={vi.fn()} onChange={vi.fn()} />
+    );
+    expect(screen.getByText("150/95")).toBeInTheDocument();
+  });
+
+  it("ignores triggerEdit when status is accepted and stays out of edit mode after undo", () => {
+    const { rerender } = render(
+      <FieldEditor label="bp" value="120/80" status="accepted" category="vitals" isActive={true} triggerEdit={true} onActivate={vi.fn()} onChange={vi.fn()} />
+    );
+    rerender(
+      <FieldEditor label="bp" value="120/80" status="pending" category="vitals" isActive={true} triggerEdit={false} onActivate={vi.fn()} onChange={vi.fn()} />
+    );
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.getByTestId("field-value")).toHaveTextContent("120/80");
+  });
 });

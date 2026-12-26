@@ -19,7 +19,6 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
-import os
 from pathlib import Path
 import platform
 import re
@@ -213,7 +212,6 @@ def _verify_original_model_identity_receipt(
         raise ValueError("ORIGINAL_PAIRED_REPORT_SCORE_MISMATCH")
     summary = source.get("arm_summaries")
     if (not isinstance(summary, dict) or set(summary) != set(ARMS)
-            or not isinstance(receipt.get("arm_files"), dict)
             or set(receipt["arm_files"]) != set(ARMS)):
         raise ValueError("INVALID_CANONICAL_MODEL_IDENTITY_RECEIPT")
     for arm in ARMS:

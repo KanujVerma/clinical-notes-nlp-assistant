@@ -1,12 +1,11 @@
 import json
 import hashlib
 from typing import Dict, Any, Optional, Tuple
-from sqlalchemy import update, and_, or_
+from sqlalchemy import update, or_
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from models import Note, NoteRevision, Extraction, ReviewEvent, OperationalIssue, IssueEvent
 from schemas.review import ReviewMutationRequest
-from validation.checker import check_extraction
 from config import Config
 
 
@@ -74,8 +73,7 @@ def _validate_decision_coverage(extracted_data: Dict[str, Any], decisions: Dict[
                 continue
             keys = [f"{p}.{name}" for p in aliases]
             allowed.update(keys)
-            # Do not accept bare ambiguous field-name aliases from the client.
-            required.append((f"{category}.{name}", keys, []))
+            required.append((f"{category}.{name}", keys))
 
     scalar("vitals", ("vitals",))
     scalar("instructions", ("instructions", "instr"))
@@ -139,7 +137,7 @@ def _validate_decision_coverage(extracted_data: Dict[str, Any], decisions: Dict[
                        or k.startswith(f"med.{idx}.") or k.startswith(f"medications.{idx}.") for k in decisions):
                 raise IncompleteReviewError(f"Medication {med_id} has no review decision")
 
-    for name, keys, _ in required:
+    for name, keys in required:
         selected = next((decisions[key] for key in keys if key in decisions), None)
         if completing and (selected is None or _get_decision_str(selected) == "pending"):
             raise IncompleteReviewError(f"Missing or pending field decision: {name}")
@@ -213,7 +211,6 @@ def _validate_client_snapshot(snapshot: Dict[str, Any], derived: Dict[str, Any])
 def derive_reviewed_snapshot(
     extracted_data: Dict[str, Any],
     item_decisions: Dict[str, Any],
-    category_acknowledgments: Dict[str, bool],
     is_completing: bool,
     raw_text: str = "",
     client_snapshot: Optional[Dict[str, Any]] = None,
@@ -221,104 +218,43 @@ def derive_reviewed_snapshot(
     decisions = item_decisions or {}
     _validate_decision_coverage(extracted_data, decisions, is_completing)
     has_corrections = False
-    valid_actions = {"accept", "edit", "remove", "add", "pending"}
 
-    # 1. Validate decision actions
-    for k, d in (item_decisions or {}).items():
-        act = _get_decision_str(d)
-        if act not in valid_actions:
-            raise InvalidReviewPayloadError(f"Invalid decision action '{act}' for item '{k}'.")
-        if is_completing and act == "pending":
-            raise IncompleteReviewError(f"Item '{k}' has an uncompleted 'pending' decision.")
+    if is_completing:
+        for k, d in decisions.items():
+            if _get_decision_str(d) == "pending":
+                raise IncompleteReviewError(f"Item '{k}' has an uncompleted 'pending' decision.")
 
-    # 2. Vitals
-    reviewed_vitals: Dict[str, Any] = {}
-    ext_vitals = extracted_data.get("vitals") or {}
-    for field, field_data in ext_vitals.items():
-        d = (
-            (item_decisions or {}).get(f"vitals.{field}")
-            or (item_decisions or {}).get(field)
-        )
-        if d:
-            act = _get_decision_str(d)
-            if act == "remove":
-                has_corrections = True
-            elif act == "edit":
-                has_corrections = True
-                val = _get_decision_val(d)
-                entry = dict(field_data) if isinstance(field_data, dict) else {"value": field_data}
-                entry["value"] = val
-                entry["reviewed"] = True
-                entry["source"] = "reviewer_edit"
-                reviewed_vitals[field] = entry
-            elif act == "accept":
-                reviewed_vitals[field] = field_data
-            elif act == "pending":
-                if is_completing:
-                    raise IncompleteReviewError(f"Field 'vitals.{field}' is pending.")
-                reviewed_vitals[field] = field_data
-        else:
-            reviewed_vitals[field] = field_data
+    def _derive_scalar_category(category: str, aliases: tuple[str, ...]) -> Dict[str, Any]:
+        nonlocal has_corrections
+        reviewed: Dict[str, Any] = {}
+        ext_items = extracted_data.get(category) or {}
+        for field, field_data in ext_items.items():
+            d = next((decisions.get(f"{alias}.{field}") for alias in aliases if decisions.get(f"{alias}.{field}")), None)
+            if d:
+                act = _get_decision_str(d)
+                if act == "remove":
+                    has_corrections = True
+                elif act == "edit":
+                    has_corrections = True
+                    val = _get_decision_val(d)
+                    entry = dict(field_data) if isinstance(field_data, dict) else {"value": field_data}
+                    entry["value"] = val
+                    entry["reviewed"] = True
+                    entry["source"] = "reviewer_edit"
+                    reviewed[field] = entry
+                elif act == "accept":
+                    reviewed[field] = field_data
+                elif act == "pending":
+                    if is_completing:
+                        raise IncompleteReviewError(f"Field '{category}.{field}' is pending.")
+                    reviewed[field] = field_data
+            else:
+                reviewed[field] = field_data
+        return reviewed
 
-    # 3. Instructions
-    reviewed_instructions: Dict[str, Any] = {}
-    ext_instructions = extracted_data.get("instructions") or {}
-    for field, field_data in ext_instructions.items():
-        d = (
-            (item_decisions or {}).get(f"instructions.{field}")
-            or (item_decisions or {}).get(f"instr.{field}")
-            or (item_decisions or {}).get(field)
-        )
-        if d:
-            act = _get_decision_str(d)
-            if act == "remove":
-                has_corrections = True
-            elif act == "edit":
-                has_corrections = True
-                val = _get_decision_val(d)
-                entry = dict(field_data) if isinstance(field_data, dict) else {"value": field_data}
-                entry["value"] = val
-                entry["reviewed"] = True
-                entry["source"] = "reviewer_edit"
-                reviewed_instructions[field] = entry
-            elif act == "accept":
-                reviewed_instructions[field] = field_data
-            elif act == "pending":
-                if is_completing:
-                    raise IncompleteReviewError(f"Field 'instructions.{field}' is pending.")
-                reviewed_instructions[field] = field_data
-        else:
-            reviewed_instructions[field] = field_data
-
-    # 4. Metadata
-    reviewed_metadata: Dict[str, Any] = {}
-    ext_metadata = extracted_data.get("metadata") or {}
-    for field, field_data in ext_metadata.items():
-        d = (
-            (item_decisions or {}).get(f"metadata.{field}")
-            or (item_decisions or {}).get(f"meta.{field}")
-            or (item_decisions or {}).get(field)
-        )
-        if d:
-            act = _get_decision_str(d)
-            if act == "remove":
-                has_corrections = True
-            elif act == "edit":
-                has_corrections = True
-                val = _get_decision_val(d)
-                entry = dict(field_data) if isinstance(field_data, dict) else {"value": field_data}
-                entry["value"] = val
-                entry["reviewed"] = True
-                entry["source"] = "reviewer_edit"
-                reviewed_metadata[field] = entry
-            elif act == "accept":
-                reviewed_metadata[field] = field_data
-            elif act == "pending":
-                if is_completing:
-                    raise IncompleteReviewError(f"Field 'metadata.{field}' is pending.")
-                reviewed_metadata[field] = field_data
-        else:
-            reviewed_metadata[field] = field_data
+    reviewed_vitals = _derive_scalar_category("vitals", ("vitals",))
+    reviewed_instructions = _derive_scalar_category("instructions", ("instructions", "instr"))
+    reviewed_metadata = _derive_scalar_category("metadata", ("metadata", "meta"))
 
     # 5. Medications
     reviewed_meds: list = []
@@ -438,10 +374,11 @@ def derive_reviewed_snapshot(
                 f"Added item '{key}' requires exact source evidence or a no-direct-span reason"
             )
         value = _get_decision_val(decision)
-        if not isinstance(value, (str, dict)):
+        parts = key.split(".")
+        is_med_prn_add = len(parts) == 3 and parts[0] == "med" and parts[2] == "prn"
+        if not isinstance(value, (str, dict)) and not (is_med_prn_add and isinstance(value, bool)):
             raise InvalidReviewPayloadError(f"Added item '{key}' has invalid value")
 
-        parts = key.split(".")
         if len(parts) >= 2 and parts[0] == "med":
             med_id = parts[1]
             if not med_id.startswith("med_add_"):
@@ -634,13 +571,14 @@ def process_review_mutation(
         )
         .first()
     )
-    if not ext:
+    if not ext and isinstance(req.extraction_id, str) and req.extraction_id.isascii() and req.extraction_id.isdigit():
         # Check by integer ID fallback
         ext = (
             session.query(Extraction)
             .filter(
-                str(Extraction.id) == req.extraction_id,
+                Extraction.id == int(req.extraction_id),
                 Extraction.note_id == req.note_id,
+                Extraction.source_revision_id == rev.id,
             )
             .first()
         )
@@ -665,6 +603,7 @@ def process_review_mutation(
 
     # Critical integrity findings cannot be dismissed by review dispositions.
     # They require a corrected source, re-extraction, or blocked/unusable state.
+    validated_issues: Dict[str, OperationalIssue] = {}
     for issue_id in req.issue_dispositions:
         target_issue = (
             session.query(OperationalIssue)
@@ -681,6 +620,7 @@ def process_review_mutation(
             raise ValueError("Disposition references an issue outside this extraction.")
         if target_issue.severity == "critical_blocker":
             raise BlockedReviewError("Critical integrity issues cannot be dispositioned without remediation.")
+        validated_issues[issue_id] = target_issue
 
     # 5. Review Completion Rules (only enforced when event_kind == 'review_completed')
     is_completing = (req.event_kind == "review_completed")
@@ -719,7 +659,6 @@ def process_review_mutation(
     derived_snapshot, has_corrections = derive_reviewed_snapshot(
         extracted_data=extracted_data,
         item_decisions=req.item_decisions,
-        category_acknowledgments=req.category_acknowledgments,
         is_completing=is_completing,
         raw_text=rev.raw_text,
         client_snapshot=req.reviewed_snapshot,
@@ -731,11 +670,9 @@ def process_review_mutation(
     elif req.event_kind == "review_reopened":
         derived_outcome = "needs_review"
         new_note_status = "needs_review"
-    elif req.event_kind == "review_completed":
+    else:  # review_completed
         derived_outcome = "reviewed_corrected" if has_corrections else "reviewed_unchanged"
         new_note_status = derived_outcome
-    else:
-        raise InvalidReviewPayloadError(f"Unsupported event_kind '{req.event_kind}'.")
 
     # 7. Create ReviewEvent (storing authoritative server-derived snapshot)
     merged_issue_dispositions = {}
@@ -807,24 +744,15 @@ def process_review_mutation(
     # 8. Record Issue Dispositions if provided
     if req.issue_dispositions:
         for issue_id, disp in req.issue_dispositions.items():
-            issue = (
-                session.query(OperationalIssue)
-                .filter(
-                    OperationalIssue.id == issue_id,
-                    OperationalIssue.workspace_id == workspace_id,
-                    OperationalIssue.note_id == note.id,
-                )
-                .first()
+            issue = validated_issues[issue_id]
+            issue.status = disp.disposition
+            evt = IssueEvent(
+                issue_id=issue.id,
+                action=disp.disposition,
+                reason=disp.reason,
+                bound_review_event_id=review_event.id,
             )
-            if issue:
-                issue.status = disp.disposition
-                evt = IssueEvent(
-                    issue_id=issue.id,
-                    action=disp.disposition,
-                    reason=disp.reason,
-                    bound_review_event_id=review_event.id,
-                )
-                session.add(evt)
+            session.add(evt)
 
     # 9. Atomic Conditional Update on Note
     head_predicate = (

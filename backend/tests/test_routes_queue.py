@@ -1,16 +1,7 @@
-import sys, os, pytest
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from app import create_app
+from conftest import explicit_accepts
 
 SID = "test-session-abc"
 SID2 = "other-session-xyz"
-
-
-@pytest.fixture
-def client(tmp_path):
-    app = create_app({"TESTING": True, "DATABASE_URL": "sqlite:///" + str(tmp_path / "test.db")})
-    with app.test_client() as c:
-        yield c
 
 
 def _create_note(client, text="BP: 120/80. HR: 72.", sid=SID):
@@ -19,22 +10,10 @@ def _create_note(client, text="BP: 120/80. HR: 72.", sid=SID):
     return resp.get_json()["note_id"]
 
 
-def _explicit_accepts(extracted):
-    result = {}
-    for category in ("vitals", "instructions", "metadata"):
-        for key, value in (extracted.get(category) or {}).items():
-            if value is not None:
-                result[f"{category}.{key}"] = {"decision": "accept"}
-    for idx, med in enumerate(extracted.get("medications") or []):
-        med_id = med.get("id") or med.get("source_occurrence_id") or f"med_{idx}"
-        result[f"med.{med_id}"] = {"decision": "accept"}
-    return result
-
-
 def _validate_note(client, note_id, sid=SID):
     note_info = client.get(f"/api/notes/{note_id}", headers={"X-Session-ID": sid}).json
     source = client.get(f"/api/notes/{note_id}/source", headers={"X-Session-ID": sid}).json
-    item_decisions = _explicit_accepts(note_info.get("extracted_json") or {})
+    item_decisions = explicit_accepts(note_info.get("extracted_json") or {})
     resp = client.post(
         f"/api/extractions/{note_info['current_extraction_id']}/reviews",
         json={
@@ -74,10 +53,9 @@ def test_queue_returns_pending_notes(client):
     assert resp.status_code == 200
     data = resp.get_json()
     assert data["count"] == 1
-    assert data["notes"][0]["id"] == note_id
-    assert "filename" in data["notes"][0]
-    assert "source" in data["notes"][0]
-    assert "created_at" in data["notes"][0]
+    note = data["notes"][0]
+    assert note["id"] == note_id
+    assert set(note.keys()) >= {"id", "filename", "source", "created_at"}
 
 
 def test_queue_returns_multiple_notes_in_order(client):
@@ -105,13 +83,6 @@ def test_queue_excludes_validated_notes(client):
     assert id1 not in ids
     assert id2 in ids
     assert data["count"] == 1
-
-
-def test_queue_note_fields(client):
-    _create_note(client, "BP: 130/85.")
-    resp = client.get("/api/queue", headers={"X-Session-ID": SID})
-    note = resp.get_json()["notes"][0]
-    assert set(note.keys()) >= {"id", "filename", "source", "created_at"}
 
 
 def test_queue_isolates_by_session(client):

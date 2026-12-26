@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import ExplainerTrigger from './ExplainerTrigger';
 import { api } from '../api/client';
 
@@ -83,5 +83,53 @@ describe('ExplainerTrigger — AI modal flow', () => {
 
     // Modal should be visible (loading state)
     expect(await screen.findByText(/Generating explanation/i)).toBeInTheDocument();
+  });
+
+  it('passes actual value on dictionary miss and closes cleanly on trigger mousedown+click', async () => {
+    const spy = vi.spyOn(api, 'aiExplain').mockReturnValue(new Promise(() => {}));
+    render(<ExplainerTrigger value="unknowndrug" kind="medication" />);
+    const btn = screen.getByRole('button', { name: /show explanation/i });
+
+    fireEvent.click(btn);
+    expect(screen.getByText('unknowndrug')).toBeInTheDocument();
+    expect(screen.queryByText('Clinical Terms')).not.toBeInTheDocument();
+
+    // Real browsers dispatch mousedown before click on toggle close.
+    fireEvent.mouseDown(btn);
+    fireEvent.click(btn);
+    expect(screen.queryByTestId('popover')).not.toBeInTheDocument();
+
+    // Reopen and request AI explanation for the actual term.
+    fireEvent.click(btn);
+    fireEvent.click(await screen.findByText('Generate AI explanation'));
+    expect(spy).toHaveBeenCalledWith({ kind: 'medication', value: 'unknowndrug', context: undefined });
+  });
+
+  it('ignores stale AI explanation responses after closing and reopening', async () => {
+    type ExplainResp = Awaited<ReturnType<typeof api.aiExplain>>;
+    let resolveFirst!: (v: ExplainResp) => void;
+    let resolveSecond!: (v: ExplainResp) => void;
+    const spy = vi.spyOn(api, 'aiExplain')
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r; }));
+
+    render(<ExplainerTrigger value="unknowndrug" kind="medication" />);
+    const btn = screen.getByRole('button', { name: /show explanation/i });
+
+    fireEvent.click(btn);
+    fireEvent.click(await screen.findByText('Generate AI explanation'));
+    fireEvent.click(screen.getByRole('button', { name: /close/i }));
+
+    fireEvent.click(btn);
+    fireEvent.click(await screen.findByText('Generate AI explanation'));
+
+    await act(async () => {
+      resolveFirst({ explanation: { whatItIs: 'STALE', commonUse: 'STALE', plainLanguage: 'STALE' }, modelUsed: 'm' });
+    });
+    expect(screen.queryByText('STALE')).not.toBeInTheDocument();
+
+    resolveSecond({ explanation: { whatItIs: 'FRESH_WHAT', commonUse: 'FRESH_USE', plainLanguage: 'FRESH_PLAIN' }, modelUsed: 'm' });
+    expect(await screen.findByText('FRESH_WHAT')).toBeInTheDocument();
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 });

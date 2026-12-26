@@ -1,17 +1,6 @@
-import sys, os, pytest
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
-from app import create_app
-
 SID = "test-session-abc"
 SID2 = "other-session-xyz"
 
-@pytest.fixture
-def client(tmp_path):
-    app = create_app({"TESTING": True, "DATABASE_URL": "sqlite:///" + str(tmp_path / "test.db")})
-    with app.test_client() as c:
-        yield c
-
-# --- guard tests ---
 
 def test_create_note_missing_session_returns_400(client):
     resp = client.post("/api/notes", json={"text": "BP: 120/80."})
@@ -32,8 +21,6 @@ def test_update_note_text_wrong_session_returns_403(client):
                       headers={"X-Session-ID": SID2})
     assert resp.status_code == 403
     assert resp.get_json()["code"] == "FORBIDDEN"
-
-# --- existing tests updated with session header ---
 
 def test_notes_returns_note_id(client):
     resp = client.post("/api/notes", json={"text": "BP: 120/80. HR: 72."},

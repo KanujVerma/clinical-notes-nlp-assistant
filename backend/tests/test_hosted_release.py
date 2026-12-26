@@ -9,10 +9,10 @@ import json
 import pytest
 
 from app import create_app
+from conftest import explicit_accepts
 from config import Config
-from models import Extraction, Note
 from services.hosted_release import HostedFixtureError, verified_scenarios
-from utils.db import get_engine, get_session, init_db
+from utils.db import get_engine, init_db
 
 
 def _temp_fixture(root):
@@ -110,15 +110,8 @@ def test_real_hosted_endpoint_flow_seeds_review_and_isolates_workspaces(client):
         pytest.fail("Curated dataset contains no reviewable synthetic note")
 
     assert client.get(f'/api/notes/{row["id"]}', headers=second).status_code in (403, 404)
-    decisions = {}
     extracted = detail["extracted_json"]
-    for category in ("metadata", "vitals", "instructions"):
-        for key, value in (extracted.get(category) or {}).items():
-            if value is not None:
-                decisions[f"{category}.{key}"] = {"decision": "accept"}
-    for i, med in enumerate(extracted.get("medications") or []):
-        med_id = med.get("id") or med.get("source_occurrence_id") or f"med_{i}"
-        decisions[f"med.{med_id}"] = {"decision": "accept"}
+    decisions = explicit_accepts(extracted)
 
     response = client.post(
         f'/api/extractions/{detail["current_extraction_id"]}/reviews',

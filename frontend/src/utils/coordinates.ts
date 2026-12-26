@@ -43,7 +43,7 @@ export function validateBboxGeometry(
     return { isValid: false, code: "INVALID_GEOMETRY", message: "Bounding box coordinates must be valid numbers." };
   }
 
-  if (pageWidth <= 0 || pageHeight <= 0) {
+  if (!Number.isFinite(pageWidth) || !Number.isFinite(pageHeight) || pageWidth <= 0 || pageHeight <= 0) {
     return { isValid: false, code: "INVALID_PAGE_DIMENSIONS", message: "Page dimensions must be strictly positive." };
   }
 
@@ -92,54 +92,47 @@ export function transformBbox(
     throw new Error(`Unsupported rotation: ${rotation}. Must be a multiple of 90 degrees.`);
   }
 
-  let leftPct = 0;
-  let topPct = 0;
-  let widthPct = 0;
-  let heightPct = 0;
-  let renderedWidth = pageWidth;
-  let renderedHeight = pageHeight;
+  let x0Rot: number;
+  let y0Rot: number;
+  let wRot: number;
+  let hRot: number;
+  let renderedWidth: number;
+  let renderedHeight: number;
 
   if (rot === 0) {
-    leftPct = (x0 / pageWidth) * 100.0;
-    topPct = (y0 / pageHeight) * 100.0;
-    widthPct = ((x1 - x0) / pageWidth) * 100.0;
-    heightPct = ((y1 - y0) / pageHeight) * 100.0;
+    renderedWidth = pageWidth;
+    renderedHeight = pageHeight;
+    x0Rot = x0;
+    y0Rot = y0;
+    wRot = x1 - x0;
+    hRot = y1 - y0;
   } else if (rot === 90) {
-    // 90 deg clockwise: (x, y) -> (pageHeight - y, x)
     renderedWidth = pageHeight;
     renderedHeight = pageWidth;
-    const x0Rot = pageHeight - y1;
-    const y0Rot = x0;
-    const wRot = y1 - y0;
-    const hRot = x1 - x0;
-    leftPct = (x0Rot / renderedWidth) * 100.0;
-    topPct = (y0Rot / renderedHeight) * 100.0;
-    widthPct = (wRot / renderedWidth) * 100.0;
-    heightPct = (hRot / renderedHeight) * 100.0;
+    x0Rot = pageHeight - y1;
+    y0Rot = x0;
+    wRot = y1 - y0;
+    hRot = x1 - x0;
   } else if (rot === 180) {
     renderedWidth = pageWidth;
     renderedHeight = pageHeight;
-    const x0Rot = pageWidth - x1;
-    const y0Rot = pageHeight - y1;
-    const wRot = x1 - x0;
-    const hRot = y1 - y0;
-    leftPct = (x0Rot / renderedWidth) * 100.0;
-    topPct = (y0Rot / renderedHeight) * 100.0;
-    widthPct = (wRot / renderedWidth) * 100.0;
-    heightPct = (hRot / renderedHeight) * 100.0;
+    x0Rot = pageWidth - x1;
+    y0Rot = pageHeight - y1;
+    wRot = x1 - x0;
+    hRot = y1 - y0;
   } else {
-    // 270 deg clockwise: (x, y) -> (y, pageWidth - x)
     renderedWidth = pageHeight;
     renderedHeight = pageWidth;
-    const x0Rot = y0;
-    const y0Rot = pageWidth - x1;
-    const wRot = y1 - y0;
-    const hRot = x1 - x0;
-    leftPct = (x0Rot / renderedWidth) * 100.0;
-    topPct = (y0Rot / renderedHeight) * 100.0;
-    widthPct = (wRot / renderedWidth) * 100.0;
-    heightPct = (hRot / renderedHeight) * 100.0;
+    x0Rot = y0;
+    y0Rot = pageWidth - x1;
+    wRot = y1 - y0;
+    hRot = x1 - x0;
   }
+
+  const leftPct = (x0Rot / renderedWidth) * 100.0;
+  const topPct = (y0Rot / renderedHeight) * 100.0;
+  const widthPct = (wRot / renderedWidth) * 100.0;
+  const heightPct = (hRot / renderedHeight) * 100.0;
 
   return {
     leftPct: Number(leftPct.toFixed(3)),
@@ -265,7 +258,9 @@ export function checkSourceImageAgreement(
   const cleanOcr = (ocrText.toLowerCase().match(/[a-z0-9.]+/g) || []).join(" ");
 
   let similarity = 0.0;
-  if (cleanSpan === cleanOcr || cleanSpan.includes(cleanOcr) || cleanOcr.includes(cleanSpan)) {
+  if (!cleanSpan || !cleanOcr) {
+    similarity = 0.0;
+  } else if (cleanSpan === cleanOcr) {
     similarity = 1.0;
   } else {
     const setA = new Set(cleanSpan.split(" "));
@@ -275,7 +270,11 @@ export function checkSourceImageAgreement(
       if (setB.has(token)) intersection++;
     });
     const union = new Set([...setA, ...setB]).size || 1;
-    similarity = Number((intersection / union).toFixed(3));
+    // Allow whole-token subset match (e.g. medication name "Metformin" against box "Metformin 500 mg")
+    // without treating empty strings or partial-word substrings ("met" in "metformin") as agreement.
+    similarity = intersection === setA.size
+      ? 1.0
+      : Number((intersection / union).toFixed(3));
   }
 
   const agreement = similarity >= 0.6;

@@ -1,14 +1,15 @@
-import os
 import json
+import logging
 import re
 from pathlib import Path
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 from evaluation.strict_evaluator import evaluate_corpus_strictly
 from evaluation.dataset import load_curated_corpus
 from extractors.pipeline import run_pipeline
 from config import Config
 
 bp = Blueprint("eval_runs", __name__)
+logger = logging.getLogger(__name__)
 
 EVAL_ARTIFACTS_DIR = Path(__file__).parent.parent.parent / "artifacts" / "evaluation"
 
@@ -35,8 +36,8 @@ def list_eval_runs():
                             "note_count": meta.get("note_count", 20),
                             "summary": summary,
                         })
-                    except Exception:
-                        pass
+                    except (OSError, ValueError, TypeError, KeyError) as exc:
+                        logger.warning("Skipping unreadable evaluation run %s: %s", run_dir.name, exc)
 
     # Include legacy baseline if available
     legacy_path = Path(__file__).parent.parent / "evaluation" / "results.json"
@@ -60,8 +61,8 @@ def list_eval_runs():
                     "metadata": by_cat.get("metadata", {}),
                 }
             })
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            logger.warning("Skipping unreadable legacy baseline results: %s", exc)
 
     return jsonify(runs)
 

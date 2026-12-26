@@ -3,7 +3,7 @@ import hashlib
 from flask import Blueprint, request, jsonify, g
 from models import Note, Extraction, NoteRevision, OperationalIssue, ReviewEvent
 from extractors.pipeline import run_pipeline
-from validation.checker import check_extraction
+from services.issue_persistence import persist_extraction_issues
 from config import Config
 from utils.session import require_session
 
@@ -16,8 +16,15 @@ def create_note():
     if Config.APP_MODE == "hosted_demo":
         return jsonify({"error": "Free-text source creation is disabled in the public sandbox", "code": "FEATURE_RESTRICTED"}), 403
     sid = require_session()
-    body = request.get_json(silent=True) or {}
-    text = body.get("text", "").strip()
+    body = request.get_json(silent=True)
+    if body is None:
+        body = {}
+    if not isinstance(body, dict):
+        return jsonify({"error": "request body must be a JSON object", "code": "INVALID_INPUT"}), 400
+    raw_text = body.get("text", "")
+    if not isinstance(raw_text, str):
+        return jsonify({"error": "text must be a string", "code": "INVALID_INPUT"}), 400
+    text = raw_text.strip()
     if not text:
         return jsonify({"error": "text is required", "code": "MISSING_TEXT"}), 400
 
@@ -62,24 +69,15 @@ def create_note():
 
     note.current_extraction_id = ext.public_id
 
-    # Run independent validation checker
-    issues = check_extraction(rev, ext)
-    for iss in issues:
-        op_iss = OperationalIssue(
-            workspace_id=sid,
-            note_id=note.id,
-            source_revision_id=rev.id,
-            extraction_id=ext.public_id,
-            issue_code=iss.issue_code,
-            severity=iss.severity,
-            category=iss.category,
-            item_id=iss.item_id,
-            field_path=iss.field_path,
-            evidence_span_json=json.dumps(iss.evidence_span) if iss.evidence_span else None,
-            safe_explanation=iss.safe_explanation,
-            check_policy_version=iss.check_policy_version,
-        )
-        g.db.add(op_iss)
+    issues = persist_extraction_issues(
+        g.db,
+        workspace_id=sid,
+        note_id=note.id,
+        source_revision_id=rev.id,
+        extraction_id=ext.public_id,
+        rev=rev,
+        ext=ext,
+    )
 
     g.db.commit()
 
@@ -117,7 +115,7 @@ def get_note(note_id: int):
 
     extracted_data = json.loads(ext.extracted_json) if (ext and ext.extracted_json) else {}
 
-    # Open issues for current revision
+    # Issues for current revision
     issues = (
         g.db.query(OperationalIssue)
         .filter(

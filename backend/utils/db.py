@@ -8,7 +8,7 @@ starting Flask; they never silently mutate production schemas on startup.
 import os
 
 from sqlalchemy import create_engine, inspect
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import Session
 from models import (  # noqa: F401 -- ensure ORM models are available to Alembic
     Base, Note, Extraction, Validation, Workspace, SourceAsset,
     AcquisitionRun, NoteRevision, ReviewEvent, OperationalIssue,
@@ -77,5 +77,4 @@ def init_db(engine, *, migrate: bool = True) -> None:
 
 
 def get_session(engine) -> Session:
-    SessionLocal = sessionmaker(bind=engine)
-    return SessionLocal()
+    return Session(engine)

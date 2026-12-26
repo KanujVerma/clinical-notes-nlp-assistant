@@ -71,53 +71,26 @@ def transform_bbox(
         raise ValueError(f"Unsupported rotation angle: {rotation}. Must be a multiple of 90 degrees.")
 
     if rot == 0:
-        # Rendered dimensions match page
-        left_pct = (x0 / page_width) * 100.0
-        top_pct = (y0 / page_height) * 100.0
-        width_pct = ((x1 - x0) / page_width) * 100.0
-        height_pct = ((y1 - y0) / page_height) * 100.0
-        rendered_width = page_width
-        rendered_height = page_height
-
+        rendered_width, rendered_height = page_width, page_height
+        x0_rot, y0_rot = x0, y0
+        w_rot, h_rot = x1 - x0, y1 - y0
     elif rot == 90:
-        # 90° clockwise: (x, y) -> (page_height - y, x)
-        # Rendered dimensions: width' = page_height, height' = page_width
-        rendered_width = page_height
-        rendered_height = page_width
-        x0_rot = page_height - y1
-        y0_rot = x0
-        w_rot = y1 - y0
-        h_rot = x1 - x0
-        left_pct = (x0_rot / rendered_width) * 100.0
-        top_pct = (y0_rot / rendered_height) * 100.0
-        width_pct = (w_rot / rendered_width) * 100.0
-        height_pct = (h_rot / rendered_height) * 100.0
-
+        rendered_width, rendered_height = page_height, page_width
+        x0_rot, y0_rot = page_height - y1, x0
+        w_rot, h_rot = y1 - y0, x1 - x0
     elif rot == 180:
-        # 180° clockwise: (x, y) -> (page_width - x, page_height - y)
-        rendered_width = page_width
-        rendered_height = page_height
-        x0_rot = page_width - x1
-        y0_rot = page_height - y1
-        w_rot = x1 - x0
-        h_rot = y1 - y0
-        left_pct = (x0_rot / rendered_width) * 100.0
-        top_pct = (y0_rot / rendered_height) * 100.0
-        width_pct = (w_rot / rendered_width) * 100.0
-        height_pct = (h_rot / rendered_height) * 100.0
-
+        rendered_width, rendered_height = page_width, page_height
+        x0_rot, y0_rot = page_width - x1, page_height - y1
+        w_rot, h_rot = x1 - x0, y1 - y0
     else:  # 270° clockwise
-        # 270° clockwise: (x, y) -> (y, page_width - x)
-        rendered_width = page_height
-        rendered_height = page_width
-        x0_rot = y0
-        y0_rot = page_width - x1
-        w_rot = y1 - y0
-        h_rot = x1 - x0
-        left_pct = (x0_rot / rendered_width) * 100.0
-        top_pct = (y0_rot / rendered_height) * 100.0
-        width_pct = (w_rot / rendered_width) * 100.0
-        height_pct = (h_rot / rendered_height) * 100.0
+        rendered_width, rendered_height = page_height, page_width
+        x0_rot, y0_rot = y0, page_width - x1
+        w_rot, h_rot = y1 - y0, x1 - x0
+
+    left_pct = (x0_rot / rendered_width) * 100.0
+    top_pct = (y0_rot / rendered_height) * 100.0
+    width_pct = (w_rot / rendered_width) * 100.0
+    height_pct = (h_rot / rendered_height) * 100.0
 
     return {
         "left_pct": round(left_pct, 3),
@@ -195,14 +168,7 @@ def check_source_image_agreement(
 
     # 1. Check exact numeric tokens (including compact units 5mg vs 50mg, decimals like 0.5 vs .5 vs 5)
     def _extract_numbers(text: str) -> List[float]:
-        raw = re.findall(r"(?<![0-9.])(?:\d+(?:\.\d+)?|\.\d+)(?![0-9.])", text)
-        res = []
-        for s in raw:
-            try:
-                res.append(float(s))
-            except ValueError:
-                pass
-        return res
+        return [float(s) for s in re.findall(r"(?<![0-9.])(?:\d+(?:\.\d+)?|\.\d+)(?![0-9.])", text)]
 
     span_numbers = _extract_numbers(span_text)
     ocr_numbers = _extract_numbers(ocr_text)

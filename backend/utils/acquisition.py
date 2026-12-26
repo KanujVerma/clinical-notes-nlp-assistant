@@ -1,15 +1,13 @@
 import os
-import re
 import json
-import uuid
 import hashlib
 import tempfile
-from typing import Dict, Any, List, Tuple, Optional
+from typing import Dict, Any, List, Tuple
 import fitz  # PyMuPDF
 import pytesseract
 from pytesseract import Output
 from PIL import Image, ImageOps, ImageFilter
-from models import SourceAsset, AcquisitionRun, NoteRevision
+from models import SourceAsset, AcquisitionRun
 
 
 def _preprocess_image_for_ocr(img: Image.Image) -> Tuple[Image.Image, int]:
@@ -44,13 +42,50 @@ def _invert_box(bbox: List[float], angle: int, rot_w: float, rot_h: float) -> Li
             orig_corners.append((yr, rot_w - xr))
         elif angle == 180:
             orig_corners.append((rot_w - xr, rot_h - yr))
-        elif angle == 270:
+        else:  # angle == 270
             orig_corners.append((rot_h - yr, xr))
-        else:
-            orig_corners.append((xr, yr))
     xs = [c[0] for c in orig_corners]
     ys = [c[1] for c in orig_corners]
     return [round(min(xs), 2), round(min(ys), 2), round(max(xs), 2), round(max(ys), 2)]
+
+
+def _run_tesseract_ocr(
+    img: Image.Image,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> Tuple[str, float, List[Dict[str, Any]]]:
+    preproc, angle = _preprocess_image_for_ocr(img)
+    tess_data = pytesseract.image_to_data(
+        preproc,
+        config="--psm 6 -l eng",
+        output_type=Output.DICT,
+    )
+    confs = [c for c in tess_data["conf"] if c != -1]
+    conf = (sum(confs) / len(confs) / 100.0) if confs else 0.0
+
+    char_boxes: List[Dict[str, Any]] = []
+    ocr_words: List[str] = []
+    for i in range(len(tess_data["text"])):
+        txt = tess_data["text"][i].strip()
+        if not txt:
+            continue
+        ocr_words.append(txt)
+        raw_box = [
+            float(tess_data["left"][i]),
+            float(tess_data["top"][i]),
+            float(tess_data["left"][i] + tess_data["width"][i]),
+            float(tess_data["top"][i] + tess_data["height"][i]),
+        ]
+        unrot_box = _invert_box(raw_box, angle, preproc.width, preproc.height)
+        if scale_x != 1.0 or scale_y != 1.0:
+            unrot_box = [
+                round(unrot_box[0] * scale_x, 2),
+                round(unrot_box[1] * scale_y, 2),
+                round(unrot_box[2] * scale_x, 2),
+                round(unrot_box[3] * scale_y, 2),
+            ]
+        char_boxes.append({"text": txt, "bbox": unrot_box})
+    return " ".join(ocr_words), conf, char_boxes
 
 
 def acquire_document(
@@ -101,93 +136,60 @@ def acquire_document(
     ext = os.path.splitext(original_filename.lower())[1]
 
     if ext == ".pdf" or mime_type == "application/pdf":
-        doc = fitz.open(stream=file_bytes, filetype="pdf")
-        asset.page_count = len(doc)
-        if not (1 <= asset.page_count <= max_pages):
-            doc.close()
-            raise ValueError("PDF page count exceeds the supported limit")
+        with fitz.open(stream=file_bytes, filetype="pdf") as doc:
+            asset.page_count = len(doc)
+            if not (1 <= asset.page_count <= max_pages):
+                raise ValueError("PDF page count exceeds the supported limit")
 
-        for page_idx, page in enumerate(doc):
-            rect = page.rect
-            width, height = rect.width, rect.height
-            page_text = page.get_text()
+            for page_idx, page in enumerate(doc):
+                rect = page.rect
+                width, height = rect.width, rect.height
+                page_text = page.get_text()
 
-            # Inspect word blocks and bboxes
-            words = page.get_text("words")  # [x0, y0, x1, y1, word, block_no, line_no, word_no]
-            char_boxes = []
-            for w in words:
-                char_boxes.append({
-                    "text": w[4],
-                    "bbox": [round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2)],
+                # Inspect word blocks and bboxes
+                words = page.get_text("words")  # [x0, y0, x1, y1, word, block_no, line_no, word_no]
+                char_boxes = []
+                for w in words:
+                    char_boxes.append({
+                        "text": w[4],
+                        "bbox": [round(w[0], 2), round(w[1], 2), round(w[2], 2), round(w[3], 2)],
+                    })
+
+                if len(page_text.strip()) >= 50:
+                    method = "native_pdf"
+                    conf = 1.0
+                else:
+                    # OCR fallback for this page
+                    method = "tesseract_ocr"
+                    char_boxes = []
+                    # PyMuPDF page.rect uses points; estimate raster pixels before
+                    # allocating the pixmap at 200 DPI.
+                    est_pixels = (width * 200.0 / 72.0) * (height * 200.0 / 72.0)
+                    if est_pixels > max_pixels:
+                        raise ValueError("PDF page exceeds decoded pixel limit")
+                    pix = page.get_pixmap(dpi=200)
+                    img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
+                    scale_x = width / float(pix.width) if pix.width > 0 else 1.0
+                    scale_y = height / float(pix.height) if pix.height > 0 else 1.0
+                    page_text, conf, char_boxes = _run_tesseract_ocr(img, scale_x=scale_x, scale_y=scale_y)
+
+                page_len = len(page_text)
+                start_off = current_char_offset
+                end_off = start_off + page_len
+
+                pages_data.append({
+                    "page_number": page_idx + 1,
+                    "acquisition_method": method,
+                    "confidence": round(conf, 3),
+                    "width": round(width, 2),
+                    "height": round(height, 2),
+                    "start_offset": start_off,
+                    "end_offset": end_off,
+                    "text_hash": hashlib.sha256(page_text.encode("utf-8")).hexdigest(),
+                    "boxes": char_boxes,
                 })
-
-            if len(page_text.strip()) >= 50:
-                method = "native_pdf"
-                conf = 1.0
-            else:
-                # OCR fallback for this page
-                method = "tesseract_ocr"
-                # PyMuPDF page.rect uses points; estimate raster pixels before
-                # allocating the pixmap at 200 DPI.
-                est_pixels = (width * 200.0 / 72.0) * (height * 200.0 / 72.0)
-                if est_pixels > max_pixels:
-                    doc.close()
-                    raise ValueError("PDF page exceeds decoded pixel limit")
-                pix = page.get_pixmap(dpi=200)
-                img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
-                preproc, angle = _preprocess_image_for_ocr(img)
-                tess_data = pytesseract.image_to_data(
-                    preproc,
-                    config="--psm 6 -l eng",
-                    output_type=Output.DICT,
-                )
-                confs = [c for c in tess_data["conf"] if c != -1]
-                conf = (sum(confs) / len(confs) / 100.0) if confs else 0.0
-
-                scale_x = width / float(pix.width) if pix.width > 0 else 1.0
-                scale_y = height / float(pix.height) if pix.height > 0 else 1.0
-
-                ocr_words = []
-                for i in range(len(tess_data["text"])):
-                    txt = tess_data["text"][i].strip()
-                    if txt:
-                        ocr_words.append(txt)
-                        raw_box = [
-                            float(tess_data["left"][i]),
-                            float(tess_data["top"][i]),
-                            float(tess_data["left"][i] + tess_data["width"][i]),
-                            float(tess_data["top"][i] + tess_data["height"][i]),
-                        ]
-                        unrot_box = _invert_box(raw_box, angle, preproc.width, preproc.height)
-                        x0_scaled = round(unrot_box[0] * scale_x, 2)
-                        y0_scaled = round(unrot_box[1] * scale_y, 2)
-                        x1_scaled = round(unrot_box[2] * scale_x, 2)
-                        y1_scaled = round(unrot_box[3] * scale_y, 2)
-                        char_boxes.append({
-                            "text": txt,
-                            "bbox": [x0_scaled, y0_scaled, x1_scaled, y1_scaled],
-                        })
-                page_text = " ".join(ocr_words)
-
-            page_len = len(page_text)
-            start_off = current_char_offset
-            end_off = start_off + page_len
-
-            pages_data.append({
-                "page_number": page_idx + 1,
-                "acquisition_method": method,
-                "confidence": round(conf, 3),
-                "width": round(width, 2),
-                "height": round(height, 2),
-                "start_offset": start_off,
-                "end_offset": end_off,
-                "text_hash": hashlib.sha256(page_text.encode("utf-8")).hexdigest(),
-                "boxes": char_boxes,
-            })
-            canonical_text_parts.append(page_text)
-            current_char_offset = end_off + 2  # account for "\n\n"
-
-        doc.close()
+                canonical_text_parts.append(page_text)
+                current_char_offset = end_off + 2  # account for "\n\n"
 
     elif ext in (".png", ".jpg", ".jpeg", ".tiff", ".tif") or mime_type.startswith("image/"):
         asset.page_count = 1
@@ -202,32 +204,7 @@ def acquire_document(
                     raise ValueError("Image exceeds decoded pixel limit")
                 if getattr(img, "n_frames", 1) != 1:
                     raise ValueError("Multi-frame image requires explicit framewise acquisition")
-                preproc, angle = _preprocess_image_for_ocr(img)
-                tess_data = pytesseract.image_to_data(
-                    preproc,
-                    config="--psm 6 -l eng",
-                    output_type=Output.DICT,
-                )
-                confs = [c for c in tess_data["conf"] if c != -1]
-                conf = (sum(confs) / len(confs) / 100.0) if confs else 0.0
-                char_boxes = []
-                ocr_words = []
-                for i in range(len(tess_data["text"])):
-                    txt = tess_data["text"][i].strip()
-                    if txt:
-                        ocr_words.append(txt)
-                        raw_box = [
-                            float(tess_data["left"][i]),
-                            float(tess_data["top"][i]),
-                            float(tess_data["left"][i] + tess_data["width"][i]),
-                            float(tess_data["top"][i] + tess_data["height"][i]),
-                        ]
-                        unrot_box = _invert_box(raw_box, angle, preproc.width, preproc.height)
-                        char_boxes.append({
-                            "text": txt,
-                            "bbox": unrot_box,
-                        })
-                page_text = " ".join(ocr_words)
+                page_text, conf, char_boxes = _run_tesseract_ocr(img)
                 pages_data.append({
                     "page_number": 1,
                     "acquisition_method": "tesseract_ocr",

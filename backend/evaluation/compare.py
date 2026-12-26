@@ -73,33 +73,49 @@ def compare_instructions(pred: dict, label: dict) -> tuple[int, int, int]:
     return tp, fp, fn
 
 
-def compare_metadata(pred: dict, label: dict) -> tuple[int, int, int]:
-    """Same as vitals: exact match after normalization."""
-    return compare_vitals(pred, label)
+def _med_matches(pm: dict, lm: dict) -> bool:
+    if _normalize(str(pm.get("dose") or "")) != _normalize(str(lm.get("dose") or "")):
+        return False
+    if lm.get("route") is not None:
+        if _normalize(str(pm.get("route") or "")) != _normalize(str(lm["route"])):
+            return False
+    if lm.get("frequency") is not None:
+        if _normalize(str(pm.get("frequency") or "")) != _normalize(str(lm["frequency"])):
+            return False
+    return True
 
 
 def compare_medications(pred: list, label: list) -> tuple[int, int, int]:
     """
-    Match by name (lowercased). For matched pairs, check dose match.
-    Route and frequency are optional (scored if present in label).
-    +1 TP per matched item where name + dose match.
+    Match by name (lowercased), preserving duplicate entries via one-to-one matching.
+    For matched pairs, check dose match, plus route and frequency when present in label.
+    +1 TP per matched item where name and required attributes match.
     """
     tp = fp = fn = 0
-    pred_by_name = {m["name"].lower().strip(): m for m in pred}
-    label_by_name = {m["name"].lower().strip(): m for m in label}
-    all_names = set(pred_by_name) | set(label_by_name)
-    for name in all_names:
-        if name in pred_by_name and name in label_by_name:
-            pm = pred_by_name[name]
-            lm = label_by_name[name]
-            # Dose must match
-            if _normalize(pm.get("dose", "")) == _normalize(lm.get("dose", "")):
+    pred_by_name: dict[str, list[dict]] = {}
+    label_by_name: dict[str, list[dict]] = {}
+    for m in pred:
+        pred_by_name.setdefault(m["name"].lower().strip(), []).append(m)
+    for m in label:
+        label_by_name.setdefault(m["name"].lower().strip(), []).append(m)
+
+    for name in set(pred_by_name) | set(label_by_name):
+        preds = list(pred_by_name.get(name, []))
+        labels = sorted(
+            label_by_name.get(name, []),
+            key=lambda lm: (lm.get("route") is not None) + (lm.get("frequency") is not None),
+            reverse=True,
+        )
+        used_preds: set[int] = set()
+        for lm in labels:
+            match_idx = next(
+                (i for i, pm in enumerate(preds) if i not in used_preds and _med_matches(pm, lm)),
+                None,
+            )
+            if match_idx is not None:
+                used_preds.add(match_idx)
                 tp += 1
             else:
-                fp += 1
                 fn += 1
-        elif name in pred_by_name:
-            fp += 1
-        else:
-            fn += 1
+        fp += len(preds) - len(used_preds)
     return tp, fp, fn

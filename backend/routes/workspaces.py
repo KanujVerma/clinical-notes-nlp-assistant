@@ -1,14 +1,15 @@
-import os
-import json
 import uuid
 import datetime
 import hashlib
 import secrets
-from flask import Blueprint, g, jsonify, request
+from flask import Blueprint, g, jsonify
 from sqlalchemy import text
 from models import Workspace
 from config import Config
+from routes.seed import load_precomputed_scenarios
+from services.hosted_release import HostedFixtureError
 from services.ollama_service import is_ollama_available
+from utils.ai_provider import is_available as is_ai_provider_available
 
 bp = Blueprint("workspaces", __name__)
 
@@ -109,23 +110,24 @@ def create_workspace():
 @bp.get("/api/scenarios")
 def list_scenarios():
     """Returns curated synthetic scenarios for precomputed sandbox inspection."""
-    precomp_path = os.path.join(Config.DATA_DIR, "precomputed_scenarios.json")
-    scenarios = []
-    if os.path.isfile(precomp_path):
-        try:
-            with open(precomp_path, "r", encoding="utf-8") as f:
-                items = json.load(f)
-                for it in items:
-                    scenarios.append({
-                        "filename": it.get("filename"),
-                        "title": it.get("title", it.get("filename", "")),
-                        "sha256": it.get("sha256"),
-                        "has_issues": len(it.get("issues", [])) > 0,
-                        "issues_count": len(it.get("issues", [])),
-                        "snippet": (it.get("raw_text", "")[:150] + "...") if len(it.get("raw_text", "")) > 150 else it.get("raw_text", ""),
-                    })
-        except Exception:
-            pass
+    try:
+        items = list(load_precomputed_scenarios().values())
+    except HostedFixtureError:
+        return jsonify({
+            "error": "Curated synthetic scenarios are unavailable",
+            "code": "CURATED_FIXTURES_UNAVAILABLE",
+        }), 503
+    scenarios = [
+        {
+            "filename": it.get("filename"),
+            "title": it.get("title", it.get("filename", "")),
+            "sha256": it.get("sha256"),
+            "has_issues": len(it.get("issues", [])) > 0,
+            "issues_count": len(it.get("issues", [])),
+            "snippet": (it.get("raw_text", "")[:150] + "...") if len(it.get("raw_text", "")) > 150 else it.get("raw_text", ""),
+        }
+        for it in items
+    ]
     return jsonify({"scenarios": scenarios, "count": len(scenarios)})
 
 
@@ -138,7 +140,7 @@ def get_capabilities():
         "local_ai_available": (not is_hosted) and is_ollama_available(),
         "paid_ai_available": (not is_hosted)
             and Config.ENABLE_EXTERNAL_EXPLAINER
-            and bool(getattr(Config, "ANTHROPIC_API_KEY", None)),
+            and is_ai_provider_available(),
         "source_upload_allowed": not is_hosted,
         "review_mode": "accept_remove_only" if is_hosted else "full_synthetic",
         "hosted_sandbox": is_hosted,

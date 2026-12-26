@@ -7,6 +7,7 @@ Historical events/issues do not appear as current evidence.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from flask import Blueprint, g, jsonify, request
 from sqlalchemy import or_
@@ -15,6 +16,7 @@ from models import Note, ReviewEvent, Extraction, OperationalIssue
 from utils.session import require_session
 
 bp = Blueprint("metric_drilldown", __name__)
+logger = logging.getLogger(__name__)
 
 MAX_ROWS = 50
 CATEGORIES = {"vitals", "instructions", "metadata", "medications"}
@@ -61,7 +63,6 @@ def _changed_paths(before: dict, after: dict) -> set[str]:
                 continue
             med_id = (
                 med.get("source_occurrence_id")
-                or med.get("occurrence_id")
                 or med.get("id")
                 or f"med_{index}"
             )
@@ -84,7 +85,8 @@ def _load_mapping(raw):
     try:
         obj = json.loads(raw or "{}")
         return obj if isinstance(obj, dict) else {}
-    except (TypeError, ValueError):
+    except (TypeError, ValueError) as exc:
+        logger.warning("Failed to parse stored JSON mapping in metric drilldown: %s", exc)
         return {}
 
 

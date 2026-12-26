@@ -17,18 +17,24 @@ export default function History() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
     setError(null);
     api.getHistory(page)
       .then((d) => {
+        if (cancelled) return;
         setNotes(d.notes);
         setHasMore(d.notes.length === PER_PAGE);
         setLoading(false);
       })
-      .catch((e: any) => {
-        setError(e.message ?? "Failed to load history");
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setError(e instanceof Error ? e.message : "Failed to load history");
         setLoading(false);
       });
+    return () => {
+      cancelled = true;
+    };
   }, [page]);
 
   return (

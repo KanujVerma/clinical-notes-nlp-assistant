@@ -13,23 +13,6 @@ def canonical_str(val: Any) -> str:
     return str(val).strip().lower()
 
 
-def parse_dose_and_unit(dose_str: Optional[str]) -> Tuple[Optional[float], Optional[str]]:
-    """Strictly parses numeric dose and unit without dropping decimals or units."""
-    if not dose_str:
-        return None, None
-    s = dose_str.strip().lower()
-    # Match decimal or integer followed by optional unit
-    m = re.match(r"^([\d.]+)\s*([a-z/%]+)?$", s)
-    if m:
-        try:
-            num = float(m.group(1))
-            unit = m.group(2) or ""
-            return num, unit
-        except ValueError:
-            pass
-    return None, s
-
-
 def compare_strict_medications(
     preds: List[Dict[str, Any]],
     labels: List[Dict[str, Any]],
@@ -175,10 +158,12 @@ def compare_strict_medications(
         source_ok = True
         if occurrence(l) is not None:
             source_ok = occurrence(p) == occurrence(l)
+            if not source_ok:
+                mismatches["source_association"] = (occurrence(p), occurrence(l))
         elif span(l) is not None:
             source_ok = span(p) == span(l)
-        if not source_ok:
-            mismatches["source_association"] = (span(p), span(l))
+            if not source_ok:
+                mismatches["source_association"] = (span(p), span(l))
         exact = not mismatches
         pairs.append({
             "pred_idx": p_idx, "label_idx": l_idx,
@@ -281,39 +266,28 @@ def compare_strict_instructions(
                 return extract_inst_text(msg)
         return str(item) if item is not None else ""
 
-    pred_items = []
-    if isinstance(pred, list):
-        for item in pred:
-            if isinstance(item, dict):
-                pred_items.append({"category": item.get("category", "unknown"), "text": extract_inst_text(item)})
-            else:
-                pred_items.append({"category": "unknown", "text": str(item)})
-    elif isinstance(pred, dict):
-        for k, v in pred.items():
-            pred_items.append({"category": k, "text": extract_inst_text(v)})
+    def _normalize_items(raw: Any) -> List[Dict[str, str]]:
+        items: List[Dict[str, str]] = []
+        if isinstance(raw, list):
+            for item in raw:
+                if isinstance(item, dict):
+                    items.append({"category": item.get("category", "unknown"), "text": extract_inst_text(item)})
+                else:
+                    items.append({"category": "unknown", "text": str(item)})
+        elif isinstance(raw, dict):
+            for k, v in raw.items():
+                items.append({"category": k, "text": extract_inst_text(v)})
+        return items
 
-    label_items = []
-    if isinstance(label, list):
-        for item in label:
-            if isinstance(item, dict):
-                label_items.append({"category": item.get("category", "unknown"), "text": extract_inst_text(item)})
-            else:
-                label_items.append({"category": "unknown", "text": str(item)})
-    elif isinstance(label, dict):
-        for k, v in label.items():
-            label_items.append({"category": k, "text": extract_inst_text(v)})
+    pred_items = _normalize_items(pred)
+    label_items = _normalize_items(label)
 
     matched_l = set()
-    stop_words = {"stop", "discontinue", "avoid", "hold", "cease"}
-    negation_words = {"not", "no", "never", "neither", "none", "without"}
 
     for p in pred_items:
         p_cat = canonical_str(p.get("category"))
         p_txt = canonical_str(p.get("text"))
-        p_tokens = set(re.findall(r'\b\w+\b', p_txt))
-        p_nums = set(re.findall(r'\b\d+\b', p_txt))
-        p_has_stop = bool(p_tokens & stop_words)
-        p_has_neg = bool(p_tokens & negation_words)
+        p_norm = re.sub(r"\s+", " ", p_txt)
 
         found = False
         for l_idx, l in enumerate(label_items):
@@ -321,21 +295,8 @@ def compare_strict_instructions(
                 continue
             l_cat = canonical_str(l.get("category"))
             l_txt = canonical_str(l.get("text"))
-            l_tokens = set(re.findall(r'\b\w+\b', l_txt))
-            l_nums = set(re.findall(r'\b\d+\b', l_txt))
-            l_has_stop = bool(l_tokens & stop_words)
-            l_has_neg = bool(l_tokens & negation_words)
-
-            nums_match = (p_nums == l_nums)
-            polarity_match = (p_has_stop == l_has_stop) and (p_has_neg == l_has_neg)
-            union_len = len(p_tokens | l_tokens)
-            overlap = (len(p_tokens & l_tokens) / union_len) if union_len > 0 else 0.0
-
-            # No token-overlap threshold may approve a prediction with
-            # extra commands or silently contradictory appended content.
-            # Only a documented transparent whitespace normalization applies.
-            exact_text = re.sub(r"\s+", " ", p_txt) == re.sub(r"\s+", " ", l_txt)
-            if p_cat == l_cat and nums_match and polarity_match and exact_text:
+            # Only documented whitespace normalization applies; exact text must match.
+            if p_cat == l_cat and p_norm == re.sub(r"\s+", " ", l_txt):
                 matched_l.add(l_idx)
                 tp += 1
                 found = True

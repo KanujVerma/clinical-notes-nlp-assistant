@@ -1,22 +1,26 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import type { MedicationExplanation } from '../data/medicationExplanations';
 import type { AbbreviationExplanation } from '../data/clinicalAbbreviations';
 
 interface ExplainerPopoverProps {
   top: number;
   left: number;
+  value?: string;
+  triggerRef?: RefObject<HTMLElement | null>;
   medication?: MedicationExplanation;
   abbreviations?: AbbreviationExplanation[];
   onClose: () => void;
   hasDictionaryEntry?: boolean;
   kind?: 'medication' | 'abbreviation';
   aiAvailable?: boolean;
-  onRequestAi?: (kind: 'medication' | 'abbreviation', value: string, context?: object) => void;
+  onRequestAi?: (kind: 'medication' | 'abbreviation', value: string) => void;
 }
 
 export default function ExplainerPopover({
   top,
   left,
+  value,
+  triggerRef,
   medication,
   abbreviations,
   onClose,
@@ -32,7 +36,9 @@ export default function ExplainerPopover({
       if (e.key === 'Escape') onClose();
     };
     const handleMouseDown = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      const target = e.target as Node;
+      if (triggerRef?.current?.contains(target)) return;
+      if (ref.current && !ref.current.contains(target)) onClose();
     };
     document.addEventListener('keydown', handleKeyDown);
     document.addEventListener('mousedown', handleMouseDown);
@@ -40,12 +46,14 @@ export default function ExplainerPopover({
       document.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('mousedown', handleMouseDown);
     };
-  }, [onClose]);
+  }, [onClose, triggerRef]);
 
   const termName = medication
     ? medication.name
     : abbreviations && abbreviations.length === 1
     ? abbreviations[0].abbreviation
+    : !hasDictionaryEntry && value
+    ? value
     : 'Clinical Terms';
 
   return (
@@ -110,7 +118,7 @@ export default function ExplainerPopover({
           {/* Medication hit: secondary action */}
           {kind === 'medication' && hasDictionaryEntry && (
             <button
-              onClick={() => { onRequestAi(kind, termName ?? '', undefined); onClose(); }}
+              onClick={() => { onRequestAi(kind, termName); onClose(); }}
               className="text-[11px] text-slate-500 hover:text-slate-700 underline"
             >
               Explain in more detail →
@@ -119,7 +127,7 @@ export default function ExplainerPopover({
           {/* Any miss (either kind): primary action */}
           {!hasDictionaryEntry && (
             <button
-              onClick={() => { onRequestAi(kind, termName ?? '', undefined); onClose(); }}
+              onClick={() => { onRequestAi(kind, termName); onClose(); }}
               className="text-[11px] bg-slate-700 text-white rounded px-2 py-0.5 hover:bg-slate-600"
             >
               Generate AI explanation

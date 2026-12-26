@@ -17,12 +17,7 @@ class SessionRateLimiter:
         self._lock = threading.Lock()
 
     def check(self, session_id: str, limit: int = 20, window_s: int = 3600) -> tuple[bool, int]:
-        """
-        Check if a call is within the rate limit for a session.
-
-        Returns (allowed: bool, retry_after: int).
-        - allowed=True means the call is within quota.
-        - retry_after is the number of seconds until the oldest call expires (0 when allowed=True).
+        """Check if a call is within the rate limit for a session.
 
         Evicts timestamps older than window_s before checking.
 
@@ -32,32 +27,24 @@ class SessionRateLimiter:
             window_s: Time window in seconds.
 
         Returns:
-            Tuple of (allowed, retry_after) where:
-            - allowed (bool): True if call is allowed, False if rate limited.
-            - retry_after (int): Seconds to wait if not allowed (0 if allowed).
+            Tuple of (allowed, retry_after) where retry_after is seconds to wait
+            when disallowed (0 when allowed).
         """
         with self._lock:
-            # Get or create the deque for this session
             if session_id not in self._sessions:
                 self._sessions[session_id] = deque()
 
             deque_for_session = self._sessions[session_id]
             current_time = time.time()
 
-            # Evict all timestamps older than window_s
             while deque_for_session and deque_for_session[0] <= current_time - window_s:
                 deque_for_session.popleft()
 
-            # Check if at or over limit
             if len(deque_for_session) >= limit:
-                # Calculate retry_after: when the oldest call expires
                 oldest_timestamp = deque_for_session[0]
-                retry_after = int(oldest_timestamp + window_s - current_time)
-                # Ensure at least 1 second if somehow calculated as negative
-                retry_after = max(1, retry_after)
+                retry_after = max(1, int(oldest_timestamp + window_s - current_time))
                 return (False, retry_after)
 
-            # Within limit: record this call and allow it
             deque_for_session.append(current_time)
             return (True, 0)
 

@@ -1,18 +1,8 @@
 """Metrics must drill to *current* workspace-bound evidence, never stale rows."""
 import pytest
-
-from app import create_app
-from models import Note, OperationalIssue
+from conftest import explicit_accepts
+from models import OperationalIssue
 from utils.db import get_session
-
-
-@pytest.fixture
-def client(tmp_path):
-    app = create_app({
-        "TESTING": True,
-        "DATABASE_URL": f"sqlite:///{tmp_path / 'drilldowns.db'}",
-    })
-    return app.test_client()
 
 
 def _headers(sid):
@@ -31,15 +21,8 @@ def _complete(client, sid, created, changed=False):
     note_id = created["note_id"]
     state = client.get(f"/api/notes/{note_id}", headers=_headers(sid)).json
     source = client.get(f"/api/notes/{note_id}/source", headers=_headers(sid)).json
-    decisions = {}
     extracted = state["extracted_json"]
-    for category in ("vitals", "instructions", "metadata"):
-        for field, value in (extracted.get(category) or {}).items():
-            if value is not None:
-                decisions[f"{category}.{field}"] = {"decision": "accept"}
-    for index, item in enumerate(extracted.get("medications") or []):
-        med_id = item.get("id") or item.get("source_occurrence_id") or f"med_{index}"
-        decisions[f"med.{med_id}"] = {"decision": "accept"}
+    decisions = explicit_accepts(extracted)
     if changed:
         assert "blood_pressure" in extracted["vitals"]
         decisions["vitals.blood_pressure"] = {"decision": "edit", "value": "130/85"}

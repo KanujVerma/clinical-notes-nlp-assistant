@@ -83,7 +83,6 @@ test("dictionary popover works when AI unavailable", async ({ page }) => {
   expect(count).toBeGreaterThan(0);
 
   await infoButtons.first().click();
-  await page.waitForTimeout(300);
 
   // Popover should appear
   const popover = page.locator('[data-testid="popover"]');
@@ -129,7 +128,6 @@ test("AI explanation modal shows when requested", async ({ page }) => {
   expect(count).toBeGreaterThan(0);
 
   await infoButtons.first().click();
-  await page.waitForTimeout(300);
 
   // Popover should appear
   const popover = page.locator('[data-testid="popover"]');
@@ -148,7 +146,6 @@ test("AI explanation modal shows when requested", async ({ page }) => {
   );
   await aiButton.first().click();
   await explainResponsePromise;
-  await page.waitForTimeout(300);
 
   // Modal should appear
   const modal = page.locator('[data-testid="modal"]');
@@ -164,6 +161,5 @@ test("AI explanation modal shows when requested", async ({ page }) => {
 
   // Escape closes the modal
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
   await expect(modal).not.toBeVisible();
 });

@@ -338,12 +338,6 @@ export const api = {
       body: JSON.stringify(req),
     }),
 
-  explainTerm: (req: AiExplainRequest) =>
-    request<AiExplainResponse>("/explain", {
-      method: "POST",
-      body: JSON.stringify(req),
-    }),
-
   getAiStatus: () =>
     request<AiStatusResponse>("/explain/status"),
 
@@ -458,9 +452,6 @@ export const api = {
 
   triggerEvalRun: () =>
     request<any>("/evaluation/runs", { method: "POST" }),
-
-  getExportUrl: (eventId: string) =>
-    `${BASE}/review-events/${eventId}/export`,
 
   downloadExport: async (eventId: string, filename?: string) => {
     const authHeaders = await getWorkspaceHeaders();

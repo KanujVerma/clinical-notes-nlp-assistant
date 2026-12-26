@@ -3,6 +3,7 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import { ExtractionResult } from "../types";
 import { api } from "../api/client";
 import { transformBbox, validateBboxGeometry, checkSourceImageAgreement } from "../utils/coordinates";
+import { collectEvidenceItems } from "../utils/evidenceItems";
 
 export interface PageMetadata {
   page_number: number;
@@ -116,70 +117,15 @@ export default function DocumentSourceViewer({
 
   // Collect all visual evidence items from extraction
   const evidenceItems = useMemo<EvidenceItem[]>(() => {
-    const items: EvidenceItem[] = [];
-
-    // Vitals
-    Object.entries(extracted.vitals || {}).forEach(([k, v]) => {
-      if (v?.span) {
-        items.push({
-          fieldKey: `vitals.${k}`,
-          category: "vitals",
-          label: k,
-          span: v.span,
-          quote: String(v.value ?? ""),
-          pageNumber: resolvePageNumber(v.span, (v as any).page_number),
-          bbox: (v as any).bbox,
-        });
-      }
-    });
-
-    // Medications
-    (extracted.medications || []).forEach((m, i) => {
-      const medId = (m as any).id || (m as any).source_occurrence_id || `med_${i}`;
-      if (m?.span) {
-        items.push({
-          fieldKey: `med.${medId}.name`,
-          category: "medications",
-          label: m.name,
-          span: m.span,
-          quote: m.name,
-          pageNumber: resolvePageNumber(m.span, (m as any).page_number),
-          bbox: (m as any).bbox,
-        });
-      }
-    });
-
-    // Instructions
-    Object.entries(extracted.instructions || {}).forEach(([k, v]) => {
-      if (v?.span) {
-        items.push({
-          fieldKey: `instr.${k}`,
-          category: "instructions",
-          label: k,
-          span: v.span,
-          quote: String(v.value ?? ""),
-          pageNumber: resolvePageNumber(v.span, (v as any).page_number),
-          bbox: (v as any).bbox,
-        });
-      }
-    });
-
-    // Metadata
-    Object.entries(extracted.metadata || {}).forEach(([k, v]) => {
-      if (v?.span) {
-        items.push({
-          fieldKey: `meta.${k}`,
-          category: "metadata",
-          label: k,
-          span: v.span,
-          quote: String(v.value ?? ""),
-          pageNumber: resolvePageNumber(v.span, (v as any).page_number),
-          bbox: (v as any).bbox,
-        });
-      }
-    });
-
-    return items;
+    return collectEvidenceItems(extracted, resolvePageNumber).map((item) => ({
+      fieldKey: item.fieldKey,
+      category: item.category,
+      label: item.label,
+      span: item.span,
+      quote: item.quote,
+      pageNumber: item.pageNumber ?? 1,
+      bbox: item.bbox,
+    }));
   }, [extracted, pages]);
 
   // Navigate page when activeKey changes to an evidence item on another page
@@ -211,7 +157,7 @@ export default function DocumentSourceViewer({
 
   // Check agreement & geometry for the active item on current page
   const activeGeometryStatus = useMemo(() => {
-    if (!activeItem) return null;
+    if (!activeItem || activeItem.pageNumber !== currentPage) return null;
     const bbox = activeItem.bbox;
     const geomValidation = validateBboxGeometry(bbox, currentPageMeta.width, currentPageMeta.height);
     if (!geomValidation.isValid) {
@@ -236,7 +182,7 @@ export default function DocumentSourceViewer({
       code: "VALID",
       agreement,
     };
-  }, [activeItem, currentPageMeta]);
+  }, [activeItem, currentPage, currentPageMeta]);
 
   // Transform overlays for the current page
   const pageOverlays = useMemo(() => {
@@ -251,21 +197,17 @@ export default function DocumentSourceViewer({
       const valid = validateBboxGeometry(item.bbox, currentPageMeta.width, currentPageMeta.height);
       if (!valid.isValid) return;
 
-      try {
-        const transformed = transformBbox(
-          item.bbox,
-          currentPageMeta.width,
-          currentPageMeta.height,
-          rotation
-        );
-        overlays.push({
-          item,
-          overlay: transformed,
-          isActive: activeKey === item.fieldKey,
-        });
-      } catch {
-        // Skip invalid bounding boxes gracefully
-      }
+      const transformed = transformBbox(
+        item.bbox,
+        currentPageMeta.width,
+        currentPageMeta.height,
+        rotation
+      );
+      overlays.push({
+        item,
+        overlay: transformed,
+        isActive: activeKey === item.fieldKey,
+      });
     });
 
     return overlays;

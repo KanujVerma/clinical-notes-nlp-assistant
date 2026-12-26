@@ -24,8 +24,12 @@ export default function TranscriptionEditModal({
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    setText(currentText);
-  }, [noteId, currentText]);
+    if (isOpen) {
+      setText(currentText);
+      setReason("transcription_correction");
+      setError(null);
+    }
+  }, [isOpen, noteId, currentText]);
 
   if (!isOpen) return null;
 
@@ -43,8 +47,8 @@ export default function TranscriptionEditModal({
       );
       onRevisionCreated(res.revision_id);
       onClose();
-    } catch (err: any) {
-      setError(err.message || "Failed to create revision");
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : typeof err === "string" ? err : "Failed to create revision");
     } finally {
       setSaving(false);
     }

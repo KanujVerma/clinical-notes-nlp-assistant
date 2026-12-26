@@ -1,5 +1,4 @@
-import sys, os
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+import pytest
 from extractors.sections import detect_sections
 
 NOTE = """
@@ -28,7 +27,7 @@ def test_section_has_text():
 
 def test_no_sections_returns_empty():
     sections = detect_sections("This note has no headers.")
-    assert isinstance(sections, list)
+    assert sections == []
 
 
 DISCHARGE_SUMMARY = """
@@ -93,47 +92,21 @@ def test_soap_assessment_and_plan():
     assert any(s["category"] == "assessment_plan" for s in sections)
 
 
-# --- Additional alias coverage tests ---
-
-def test_home_medications_alias():
-    sections = detect_sections("Home Medications:\nlisinopril 10 mg PO daily")
-    assert any(s["category"] == "medications" for s in sections)
-
-def test_current_medications_alias():
-    sections = detect_sections("Current Medications:\nlisinopril 10 mg PO daily")
-    assert any(s["category"] == "medications" for s in sections)
-
-def test_meds_alias():
-    sections = detect_sections("Meds:\nlisinopril 10 mg PO daily")
-    assert any(s["category"] == "medications" for s in sections)
-
-def test_interval_history_alias():
-    sections = detect_sections("Interval History:\nPatient improved.")
-    assert any(s["category"] == "hpi" for s in sections)
-
-def test_reason_for_visit_alias():
-    sections = detect_sections("Reason for Visit:\nChest pain.")
-    assert any(s["category"] == "chief_complaint" for s in sections)
-
-def test_physical_exam_alias():
-    sections = detect_sections("Physical Exam:\nBP 130/80.")
-    assert any(s["category"] == "vitals" for s in sections)
-
-def test_vital_signs_alias():
-    sections = detect_sections("Vital Signs:\nBP 130/80.")
-    assert any(s["category"] == "vitals" for s in sections)
-
-def test_when_to_return_alias():
-    sections = detect_sections("When to Return:\nReturn if fever develops.")
-    assert any(s["category"] == "return_precautions" for s in sections)
-
-def test_follow_up_hyphen_alias():
-    sections = detect_sections("Follow-up:\nSee your doctor in 2 weeks.")
-    assert any(s["category"] == "follow_up" for s in sections)
-
-def test_problem_list_alias():
-    sections = detect_sections("Problem List:\n1. Hypertension")
-    assert any(s["category"] == "assessment_plan" for s in sections)
+@pytest.mark.parametrize("text,expected_category", [
+    ("Home Medications:\nlisinopril 10 mg PO daily", "medications"),
+    ("Current Medications:\nlisinopril 10 mg PO daily", "medications"),
+    ("Meds:\nlisinopril 10 mg PO daily", "medications"),
+    ("Interval History:\nPatient improved.", "hpi"),
+    ("Reason for Visit:\nChest pain.", "chief_complaint"),
+    ("Physical Exam:\nBP 130/80.", "vitals"),
+    ("Vital Signs:\nBP 130/80.", "vitals"),
+    ("When to Return:\nReturn if fever develops.", "return_precautions"),
+    ("Follow-up:\nSee your doctor in 2 weeks.", "follow_up"),
+    ("Problem List:\n1. Hypertension", "assessment_plan"),
+])
+def test_section_aliases(text, expected_category):
+    sections = detect_sections(text)
+    assert any(s["category"] == expected_category for s in sections)
 
 
 def test_impression_in_prose_not_a_section():

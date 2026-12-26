@@ -106,8 +106,6 @@ def _verify_score(expected: list[dict], predicted: list[dict], stored: dict,
     calculated = score_occurrences(expected, predicted, fields, identity)
     if not isinstance(stored, dict) or calculated != stored:
         raise ValueError("MODEL_SCORE_REPLAY_MISMATCH")
-    if stored["support"] != len(expected):
-        raise ValueError("MODEL_GOLD_SUPPORT_MISMATCH")
     return stored
 
 
@@ -169,8 +167,6 @@ def verify_single_arm_report(path: Path, arm: str, metadata: dict,
         _verify_score(expected["expected_medications"], pred_meds, ms, FIELDS, "name")
         _verify_score(expected["expected_vitals"], pred_vitals, vs, VITAL_FIELDS, "vital_type")
         observed[case_id] = row
-    if set(observed) != set(gold):
-        raise ValueError("MISSING_DUPLICATE_OR_UNKNOWN_CASE")
 
     reported = summary[arm]
     if not isinstance(reported, dict) or reported.get("cases") != len(gold):

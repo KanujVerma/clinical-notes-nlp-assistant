@@ -12,7 +12,10 @@ export default function Metrics() {
   useEffect(() => {
     api.getMetrics()
       .then((d) => { setData(d); setLoading(false); })
-      .catch((e: any) => { setError(e.message ?? "Failed to load metrics"); setLoading(false); });
+      .catch((e: unknown) => {
+        setError(e instanceof Error ? e.message : "Failed to load metrics");
+        setLoading(false);
+      });
   }, []);
 
   if (loading) {
@@ -37,13 +40,11 @@ export default function Metrics() {
   const corrByCategory = corrRates?.by_category ?? {};
   const corrByField = corrRates?.by_field ?? {};
 
-  // Sort categories by correction rate descending
   const corrCatChartData = Object.entries(corrByCategory)
     .filter(([, v]) => v.reviewed > 0)
     .map(([cat, v]) => ({ category: cat, rate: Math.round(v.rate * 100), reviewed: v.reviewed }))
     .sort((a, b) => b.rate - a.rate);
 
-  // Sort fields by correction rate descending, show top 10
   const corrFieldRows = Object.entries(corrByField)
     .filter(([, v]) => v.reviewed > 0)
     .map(([field, v]) => ({ field, ...v }))
@@ -167,12 +168,12 @@ export default function Metrics() {
                 Inspect multiset medication matching, attribute-level precision/recall, and paired regressions.
               </p>
             </div>
-            <a
-              href="/validation-lab"
+            <Link
+              to="/validation-lab"
               className="mt-4 inline-flex items-center justify-center px-4 py-2 rounded bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white transition-colors"
             >
               Open Validation Lab →
-            </a>
+            </Link>
           </div>
         </div>
 
